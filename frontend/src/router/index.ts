@@ -1,0 +1,99 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/',
+    name: 'landing',
+    component: () => import('@/views/landing/LandingView.vue'),
+    meta: { requiresAuth: false, title: 'CloudHive - Multi-tenant SaaS Platform' },
+  },
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/auth/LoginView.vue'),
+    meta: { requiresAuth: false, guestOnly: true, title: 'Sign In' },
+  },
+  {
+    path: '/register',
+    name: 'register',
+    component: () => import('@/views/auth/RegisterView.vue'),
+    meta: { requiresAuth: false, guestOnly: true, title: 'Create Account' },
+  },
+  {
+    path: '/dashboard',
+    name: 'dashboard',
+    component: () => import('@/views/dashboard/DashboardView.vue'),
+    meta: { requiresAuth: true, title: 'Dashboard' },
+  },
+  {
+    path: '/billing',
+    name: 'billing',
+    component: () => import('@/views/billing/BillingView.vue'),
+    meta: { requiresAuth: true, title: 'Billing' },
+  },
+  {
+    path: '/settings',
+    name: 'settings',
+    component: () => import('@/views/settings/SettingsView.vue'),
+    meta: { requiresAuth: true, title: 'Settings' },
+  },
+  {
+    path: '/admin',
+    name: 'admin',
+    component: () => import('@/views/admin/AdminDashboardView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Admin Dashboard' },
+  },
+  {
+    path: '/admin/tenants',
+    name: 'admin-tenants',
+    component: () => import('@/views/admin/TenantsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Manage Tenants' },
+  },
+  {
+    path: '/admin/users',
+    name: 'admin-users',
+    component: () => import('@/views/admin/UsersView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Manage Users' },
+  },
+  {
+    path: '/admin/audit',
+    name: 'admin-audit',
+    component: () => import('@/views/admin/AuditLogView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Audit Log' },
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior(_to, _from, savedPosition) {
+    return savedPosition ?? { top: 0 }
+  },
+})
+
+router.beforeEach(async (to, _from, next) => {
+  const authStore = useAuthStore()
+
+  if (!authStore.initialized) {
+    await authStore.initialize()
+  }
+
+  document.title = (to.meta.title as string) || 'CloudHive'
+
+  if (to.meta.requiresAuth && !authStore.isAuthenticated) {
+    return next({ name: 'login', query: { redirect: to.fullPath } })
+  }
+
+  if (to.meta.guestOnly && authStore.isAuthenticated) {
+    return next({ name: 'dashboard' })
+  }
+
+  if (to.meta.requiresAdmin && !authStore.isAdmin) {
+    return next({ name: 'dashboard' })
+  }
+
+  next()
+})
+
+export default router

@@ -1,0 +1,75 @@
+# ==============================================================================
+# CloudHive .gitignore
+# ==============================================================================
+
+# ── Go ────────────────────────────────────────────────────────────────────────
+/api
+/worker
+/migrate
+bin/
+vendor/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# ── Coverage ──────────────────────────────────────────────────────────────────
+coverage.out
+coverage.html
+*.coverprofile
+
+# ── Environment & Secrets ─────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ── IDE & Tools ──────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+.claude/
+.mcp.json
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── Node (frontend) ──────────────────────────────────────────────────────────
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.next/
+frontend/build/
+.npm
+.pnpm-store/
+
+# ── Docker ────────────────────────────────────────────────────────────────────
+docker-compose.override.yml
+
+# ── Terraform ─────────────────────────────────────────────────────────────────
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.backup
+deploy/terraform/.terraform.lock.hcl
+deploy/terraform/*.tfvars
+!deploy/terraform/*.tfvars.example
+
+# ── Helm ──────────────────────────────────────────────────────────────────────
+deploy/k8s/helm/charts/
+deploy/k8s/helm/*.tgz
+
+# ── Build artifacts ───────────────────────────────────────────────────────────
+dist/
+build/
+tmp/
+*.log
+
+# ── Swagger / Generated docs ─────────────────────────────────────────────────
+docs/swagger/swagger.json
+docs/swagger/swagger.yaml
+docs/swagger/docs.go

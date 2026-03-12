@@ -1,0 +1,153 @@
+# ==============================================================================
+# CloudHive Helm Values
+# ==============================================================================
+
+replicaCount: 3
+
+image:
+  repository: cloudhive/api
+  tag: "latest"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+# ── Service ───────────────────────────────────────────────────────────────────
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+
+# ── Ingress ───────────────────────────────────────────────────────────────────
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+  hosts:
+    - host: api.cloudhive.io
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: cloudhive-tls
+      hosts:
+        - api.cloudhive.io
+
+# ── Resources ─────────────────────────────────────────────────────────────────
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# ── Autoscaling ───────────────────────────────────────────────────────────────
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 80
+
+# ── Probes ────────────────────────────────────────────────────────────────────
+livenessProbe:
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 15
+  periodSeconds: 20
+  timeoutSeconds: 5
+
+readinessProbe:
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+
+# ── Environment ───────────────────────────────────────────────────────────────
+env:
+  APP_ENV: production
+  APP_PORT: "8080"
+  LOG_LEVEL: info
+  LOG_FORMAT: json
+  DB_HOST: cloudhive-postgresql
+  DB_PORT: "5432"
+  DB_NAME: cloudhive
+  DB_SSL_MODE: require
+  REDIS_URL: redis://cloudhive-redis-master:6379/0
+  NATS_URL: nats://cloudhive-nats:4222
+
+# Secrets are referenced from an external Secret object
+existingSecret: cloudhive-secrets
+
+# ── Pod Configuration ─────────────────────────────────────────────────────────
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: "/metrics"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+nodeSelector: {}
+tolerations: []
+
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - cloudhive
+          topologyKey: kubernetes.io/hostname
+
+# ── Dependencies ──────────────────────────────────────────────────────────────
+postgresql:
+  enabled: true
+  auth:
+    username: cloudhive
+    database: cloudhive
+    existingSecret: cloudhive-secrets
+    secretKeys:
+      adminPasswordKey: db-admin-password
+      userPasswordKey: db-password
+  primary:
+    persistence:
+      size: 20Gi
+
+redis:
+  enabled: true
+  architecture: standalone
+  auth:
+    enabled: false
+  master:
+    persistence:
+      size: 5Gi
+
+nats:
+  enabled: true
+  nats:
+    jetstream:
+      enabled: true
+      memStorage:
+        size: 256Mi
+      fileStorage:
+        size: 5Gi

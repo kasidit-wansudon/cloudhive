@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cloudhive
+  labels:
+    app.kubernetes.io/name: cloudhive
+    app.kubernetes.io/managed-by: kubectl
+    app.kubernetes.io/part-of: cloudhive-platform
+  annotations:
+    description: "CloudHive multi-tenant SaaS platform"
