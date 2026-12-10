@@ -15,6 +15,26 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: false, guestOnly: true, title: 'Sign In' },
   },
   {
+    path: '/oauth/callback',
+    name: 'oauth-callback',
+    component: () => import('@/views/auth/LoginView.vue'),
+    meta: { requiresAuth: false, title: 'Signing in' },
+    // The worker puts the token pair in the URL fragment after a social sign-in.
+    beforeEnter: async () => {
+      const f = new URLSearchParams(window.location.hash.slice(1))
+      const accessToken = f.get('accessToken')
+      const refreshToken = f.get('refreshToken')
+      history.replaceState(null, '', '/oauth/callback') // drop the tokens from the address bar
+      if (!accessToken || !refreshToken) return { name: 'login', query: { oauth_error: 'failed' } }
+      try {
+        await useAuthStore().loginWithTokens({ accessToken, refreshToken, expiresAt: Number(f.get('expiresAt')) })
+        return { name: 'dashboard' }
+      } catch {
+        return { name: 'login', query: { oauth_error: 'failed' } }
+      }
+    },
+  },
+  {
     path: '/register',
     name: 'register',
     component: () => import('@/views/auth/RegisterView.vue'),

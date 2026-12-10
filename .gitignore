@@ -4,7 +4,7 @@
 
 # ── Go ────────────────────────────────────────────────────────────────────────
 /api
-/worker
+# (no /worker here: worker/ is the Cloudflare Worker source)
 /migrate
 bin/
 vendor/

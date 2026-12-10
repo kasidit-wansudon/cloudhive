@@ -13,6 +13,11 @@ export const authApi = {
     return data
   },
 
+  async firebase(idToken: string, mfaCode?: string): Promise<{ tokens: AuthTokens; user: User }> {
+    const { data } = await apiClient.post('/auth/firebase', { idToken, mfaCode })
+    return data
+  },
+
   async register(payload: RegisterRequest): Promise<{ tokens: AuthTokens; user: User }> {
     const { data } = await apiClient.post('/auth/register', payload)
     return data

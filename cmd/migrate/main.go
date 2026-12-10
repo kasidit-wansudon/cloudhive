@@ -112,7 +112,7 @@ func appliedVersions(ctx context.Context, pool *pgxpool.Pool) map[string]time.Ti
 	return applied
 }
 
-// migrationFiles returns sorted .sql filenames from the given directory.
+// migrationFiles returns sorted forward-migration filenames (*.sql, excluding *.down.sql).
 func migrationFiles(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -123,7 +123,7 @@ func migrationFiles(dir string) []string {
 	}
 	var files []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") && !strings.HasSuffix(e.Name(), ".down.sql") {
 			files = append(files, e.Name())
 		}
 	}
@@ -195,7 +195,7 @@ func runDown(ctx context.Context, pool *pgxpool.Pool, n int) {
 	for i := 0; i < n; i++ {
 		v := versions[i]
 		// Look for a corresponding .down.sql file.
-		downFile := strings.TrimSuffix(v, ".sql") + ".down.sql"
+		downFile := strings.TrimSuffix(strings.TrimSuffix(v, ".sql"), ".up") + ".down.sql"
 		downPath := filepath.Join(globalMigrationsDir, downFile)
 
 		if content, err := os.ReadFile(downPath); err == nil {

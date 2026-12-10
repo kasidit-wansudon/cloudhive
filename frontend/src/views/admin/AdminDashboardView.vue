@@ -2,7 +2,8 @@
 import { ref, onMounted, computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import StatCard from '@/components/StatCard.vue'
-import type { DashboardStats, Tenant } from '@/types'
+import type { Tenant } from '@/types'
+import { adminApi, type PlatformStats } from '@/api/admin'
 import {
   Users,
   Building2,
@@ -22,25 +23,26 @@ import {
 const loading = ref(true)
 const searchQuery = ref('')
 
-const stats = ref<DashboardStats>({
-  totalUsers: 0,
-  activeUsers: 0,
-  totalTenants: 0,
-  activeTenants: 0,
-  mrr: 0,
-  mrrGrowth: 0,
-  totalRevenue: 0,
-  churnRate: 0,
-})
+const stats = ref<PlatformStats | null>(null)
+const loadError = ref('')
 
 const recentTenants = ref<Tenant[]>([])
 
-const healthIndicators = ref([
-  { name: 'API Server', status: 'healthy' as const, latency: '45ms', icon: Server },
-  { name: 'Database', status: 'healthy' as const, latency: '12ms', icon: Database },
-  { name: 'Auth Service', status: 'healthy' as const, latency: '23ms', icon: Shield },
-  { name: 'Background Jobs', status: 'degraded' as const, latency: '890ms', icon: Activity },
-])
+const healthIcons: Record<string, typeof Server> = {
+  'API Server': Server,
+  PostgreSQL: Database,
+  Redis: Shield,
+  NATS: Activity,
+}
+
+const healthIndicators = computed(() =>
+  (stats.value?.health ?? []).map((h) => ({
+    name: h.name,
+    status: h.status,
+    latency: h.status === 'down' ? (h.error || 'unreachable') : `${h.latencyMs}ms`,
+    icon: healthIcons[h.name] ?? Activity,
+  })),
+)
 
 const filteredTenants = computed(() => {
   if (!searchQuery.value) return recentTenants.value
@@ -84,23 +86,10 @@ function formatDate(date: string): string {
 
 onMounted(async () => {
   try {
-    stats.value = {
-      totalUsers: 12480,
-      activeUsers: 9340,
-      totalTenants: 854,
-      activeTenants: 792,
-      mrr: 4875000,
-      mrrGrowth: 14.2,
-      totalRevenue: 58420000,
-      churnRate: 2.1,
-    }
-    recentTenants.value = [
-      { id: '1', name: 'Acme Corporation', slug: 'acme-corp', plan: 'enterprise', status: 'active', ownerId: 'u1', userCount: 145, createdAt: '2025-06-15T00:00:00Z', updatedAt: '2026-03-10T00:00:00Z', settings: {} },
-      { id: '2', name: 'TechStart Inc', slug: 'techstart', plan: 'professional', status: 'active', ownerId: 'u2', userCount: 32, createdAt: '2025-09-20T00:00:00Z', updatedAt: '2026-03-11T00:00:00Z', settings: {} },
-      { id: '3', name: 'GreenLeaf Labs', slug: 'greenleaf', plan: 'starter', status: 'trial', ownerId: 'u3', userCount: 8, createdAt: '2026-02-28T00:00:00Z', updatedAt: '2026-03-12T00:00:00Z', settings: {} },
-      { id: '4', name: 'DataFlow Systems', slug: 'dataflow', plan: 'professional', status: 'active', ownerId: 'u4', userCount: 67, createdAt: '2025-11-05T00:00:00Z', updatedAt: '2026-03-09T00:00:00Z', settings: {} },
-      { id: '5', name: 'Sunset Media', slug: 'sunset-media', plan: 'starter', status: 'suspended', ownerId: 'u5', userCount: 12, createdAt: '2025-08-12T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z', settings: {} },
-    ]
+    stats.value = await adminApi.stats()
+    recentTenants.value = stats.value.recentTenants
+  } catch (err: unknown) {
+    loadError.value = (err as { message?: string }).message || 'Could not load platform stats'
   } finally {
     loading.value = false
   }
@@ -114,18 +103,20 @@ onMounted(async () => {
       <p class="mt-1 text-sm text-gray-500">Platform overview and system health monitoring.</p>
     </div>
 
+    <div v-if="loadError" class="card mb-6 text-sm text-red-600">{{ loadError }}</div>
+
     <!-- System Stats -->
-    <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-      <StatCard label="Total Users" :value="stats.totalUsers.toLocaleString()" :trend="8.4" trend-label="vs last month">
+    <div v-if="stats" class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      <StatCard label="Total Users" :value="stats.totalUsers.toLocaleString()" :trend="stats.userGrowth" :trend-label="`${stats.activeUsers.toLocaleString()} active in 30 days`">
         <template #icon><Users class="h-5 w-5" /></template>
       </StatCard>
-      <StatCard label="Active Tenants" :value="stats.activeTenants.toLocaleString()" :trend="5.7" trend-label="vs last month">
+      <StatCard label="Active Tenants" :value="stats.activeTenants.toLocaleString()" :trend="stats.tenantGrowth" :trend-label="`of ${stats.totalTenants.toLocaleString()} total`">
         <template #icon><Building2 class="h-5 w-5" /></template>
       </StatCard>
-      <StatCard label="MRR" :value="`$${(stats.mrr / 100).toLocaleString()}`" :trend="stats.mrrGrowth" trend-label="vs last month">
+      <StatCard label="MRR" :value="`$${(stats.mrr / 100).toLocaleString()}`" :trend="stats.mrrGrowth" trend-label="vs 30 days ago">
         <template #icon><DollarSign class="h-5 w-5" /></template>
       </StatCard>
-      <StatCard label="Churn Rate" :value="`${stats.churnRate}%`" :trend="-0.3" trend-label="vs last month">
+      <StatCard label="Churn Rate" :value="`${stats.churnRate}%`" trend-label="paying tenants lost, 30 days">
         <template #icon><TrendingDown class="h-5 w-5" /></template>
       </StatCard>
     </div>

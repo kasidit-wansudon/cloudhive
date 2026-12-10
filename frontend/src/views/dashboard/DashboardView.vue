@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useTenantStore } from '@/stores/tenant'
 import StatCard from '@/components/StatCard.vue'
-import type { ActivityItem, DashboardStats } from '@/types'
+import type { ActivityItem } from '@/types'
+import { dashboardApi, type TenantDashboard } from '@/api/admin'
 import {
   Users,
   DollarSign,
-  Building2,
+  Activity,
+  Mail,
   TrendingUp,
   UserPlus,
   CreditCard,
@@ -20,18 +22,10 @@ const authStore = useAuthStore()
 const tenantStore = useTenantStore()
 
 const loading = ref(true)
-const stats = ref<DashboardStats>({
-  totalUsers: 0,
-  activeUsers: 0,
-  totalTenants: 0,
-  activeTenants: 0,
-  mrr: 0,
-  mrrGrowth: 0,
-  totalRevenue: 0,
-  churnRate: 0,
-})
+const loadError = ref('')
+const dash = ref<TenantDashboard | null>(null)
 
-const recentActivity = ref<ActivityItem[]>([])
+const recentActivity = computed<ActivityItem[]>(() => dash.value?.activity ?? [])
 
 const quickActions = [
   { label: 'Invite Team Member', icon: UserPlus, route: '/settings', color: 'bg-blue-50 text-blue-600' },
@@ -43,24 +37,9 @@ const quickActions = [
 onMounted(async () => {
   try {
     await tenantStore.fetchTenants()
-    // In a real app, these would come from an API call
-    stats.value = {
-      totalUsers: 1284,
-      activeUsers: 943,
-      totalTenants: 156,
-      activeTenants: 142,
-      mrr: 48750,
-      mrrGrowth: 12.5,
-      totalRevenue: 584200,
-      churnRate: 2.3,
-    }
-    recentActivity.value = [
-      { id: '1', type: 'member_invited', description: 'Invited sarah@example.com to the team', actor: 'John Doe', timestamp: '2026-03-12T10:30:00Z' },
-      { id: '2', type: 'plan_upgraded', description: 'Upgraded from Starter to Professional plan', actor: 'System', timestamp: '2026-03-12T09:15:00Z' },
-      { id: '3', type: 'invoice_paid', description: 'Invoice #INV-2024-0342 paid successfully', actor: 'Billing', timestamp: '2026-03-11T16:45:00Z' },
-      { id: '4', type: 'user_joined', description: 'Mike Chen accepted the team invitation', actor: 'Mike Chen', timestamp: '2026-03-11T14:20:00Z' },
-      { id: '5', type: 'settings_changed', description: 'Updated workspace notification preferences', actor: 'Jane Smith', timestamp: '2026-03-11T11:00:00Z' },
-    ]
+    dash.value = await dashboardApi.tenant()
+  } catch (err: unknown) {
+    loadError.value = (err as { message?: string }).message || 'Could not load dashboard'
   } finally {
     loading.value = false
   }
@@ -121,49 +100,31 @@ function getActivityColor(type: ActivityItem['type']): string {
       </div>
     </div>
 
+    <div v-else-if="loadError" class="card text-sm text-red-600">{{ loadError }}</div>
+
     <!-- Stats Grid -->
-    <div v-else class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-      <StatCard
-        label="Total Users"
-        :value="stats.totalUsers.toLocaleString()"
-        :trend="8.2"
-        trend-label="vs last month"
-      >
+    <div v-else-if="dash" class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+      <StatCard label="Team Members" :value="dash.members.toLocaleString()" :trend-label="`of ${dash.plan.limits.maxUsers < 0 ? 'unlimited' : dash.plan.limits.maxUsers} on ${dash.plan.name}`">
         <template #icon>
           <Users class="h-5 w-5" />
         </template>
       </StatCard>
 
-      <StatCard
-        label="Monthly Revenue"
-        :value="`$${(stats.mrr / 100).toLocaleString()}`"
-        :trend="stats.mrrGrowth"
-        trend-label="vs last month"
-      >
+      <StatCard label="Active (30 days)" :value="dash.activeMembers.toLocaleString()" trend-label="signed in this month">
+        <template #icon>
+          <Activity class="h-5 w-5" />
+        </template>
+      </StatCard>
+
+      <StatCard label="Pending Invites" :value="dash.pendingInvites.toLocaleString()" trend-label="not yet signed up">
+        <template #icon>
+          <Mail class="h-5 w-5" />
+        </template>
+      </StatCard>
+
+      <StatCard label="Monthly Cost" :value="`$${(dash.monthlyCost / 100).toLocaleString()}`" :trend-label="`${dash.plan.name} plan`">
         <template #icon>
           <DollarSign class="h-5 w-5" />
-        </template>
-      </StatCard>
-
-      <StatCard
-        label="Active Tenants"
-        :value="stats.activeTenants.toString()"
-        :trend="5.1"
-        trend-label="vs last month"
-      >
-        <template #icon>
-          <Building2 class="h-5 w-5" />
-        </template>
-      </StatCard>
-
-      <StatCard
-        label="Churn Rate"
-        :value="`${stats.churnRate}%`"
-        :trend="-0.4"
-        trend-label="vs last month"
-      >
-        <template #icon>
-          <TrendingUp class="h-5 w-5" />
         </template>
       </StatCard>
     </div>

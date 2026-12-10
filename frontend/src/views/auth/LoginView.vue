@@ -1,15 +1,24 @@
 <script setup lang="ts">
 import { ref, reactive } from 'vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
+import { useAuthStore } from '@/stores/auth'
+import { authApi } from '@/api/auth'
+import { firebaseConfigured, googleIdToken } from '@/lib/firebase'
 import { LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-vue-next'
 
 const { login, loading } = useAuth()
 
 const showPassword = ref(false)
+const mfaRequired = ref(false)
+const googleToken = ref('') // pending Google sign-in waiting for an MFA code
+const googleBusy = ref(false)
+const authStore = useAuthStore()
+const router = useRouter()
 const form = reactive({
   email: '',
   password: '',
+  mfaCode: '',
   rememberMe: false,
 })
 const errors = reactive({
@@ -17,6 +26,21 @@ const errors = reactive({
   password: '',
   general: '',
 })
+
+// Set by the worker when a social sign-in fails.
+const oauthMessages: Record<string, string> = {
+  not_configured: 'This sign-in option is not set up yet. Please use email and password.',
+  denied: 'Sign-in was cancelled.',
+  invalid_state: 'Sign-in expired. Please try again.',
+  email_in_use: 'An account with this email already exists. Sign in with your password.',
+  mfa_required: 'Your account uses two-factor authentication. Sign in with email, password and your code.',
+  account_disabled: 'This account is disabled.',
+  no_email: 'Your account did not share an email address.',
+}
+const oauthError = useRoute().query.oauth_error
+if (typeof oauthError === 'string') {
+  errors.general = oauthMessages[oauthError] ?? 'Social sign-in failed. Please try again.'
+}
 
 function validate(): boolean {
   errors.email = ''
@@ -37,20 +61,78 @@ function validate(): boolean {
 }
 
 async function handleSubmit() {
+  if (googleToken.value) return finishGoogle()
   if (!validate()) return
   try {
     await login({
       email: form.email,
       password: form.password,
+      mfaCode: mfaRequired.value ? form.mfaCode : undefined,
       rememberMe: form.rememberMe,
     })
-  } catch {
-    errors.general = 'Invalid email or password. Please try again.'
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code
+    if (code === 'MFA_REQUIRED') {
+      mfaRequired.value = true
+      errors.general = ''
+    } else if (code === 'MFA_INVALID') {
+      errors.general = 'Invalid authentication code. Please try again.'
+    } else if (code === 'ACCOUNT_DISABLED') {
+      errors.general = 'This account is disabled.'
+    } else {
+      errors.general = 'Invalid email or password. Please try again.'
+    }
   }
 }
 
 function handleOAuth(provider: 'google' | 'github' | 'microsoft') {
+  if (provider === 'google' && firebaseConfigured) return startGoogle()
   window.location.href = `/api/v1/auth/oauth/${provider}`
+}
+
+async function startGoogle() {
+  errors.general = ''
+  googleBusy.value = true
+  try {
+    googleToken.value = await googleIdToken()
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code ?? ''
+    if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+      errors.general = code === 'auth/unauthorized-domain'
+        ? 'Google sign-in is not enabled for this domain yet.'
+        : 'Google sign-in failed. Please try again.'
+    }
+    googleBusy.value = false
+    return
+  }
+  await finishGoogle()
+}
+
+async function finishGoogle() {
+  googleBusy.value = true
+  try {
+    const res = await authApi.firebase(googleToken.value, mfaRequired.value ? form.mfaCode : undefined)
+    await authStore.loginWithTokens(res.tokens)
+    googleToken.value = ''
+    const redirect = (router.currentRoute.value.query.redirect as string) || '/dashboard'
+    await router.push(redirect)
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code
+    if (code === 'MFA_REQUIRED') {
+      mfaRequired.value = true
+      errors.general = 'Enter the code from your authenticator app to finish signing in with Google.'
+      return
+    }
+    googleToken.value = ''
+    errors.general =
+      code === 'MFA_INVALID' ? 'Invalid authentication code. Please sign in with Google again.'
+      : code === 'EMAIL_IN_USE' ? 'An account with this email already exists. Sign in with your password.'
+      : code === 'ACCOUNT_DISABLED' ? 'This account is disabled.'
+      : 'Google sign-in failed. Please try again.'
+    mfaRequired.value = false
+  } finally {
+    googleBusy.value = false
+  }
 }
 </script>
 
@@ -146,6 +228,20 @@ function handleOAuth(provider: 'google' | 'github' | 'microsoft') {
             <p v-if="errors.password" class="mt-1 text-xs text-red-600">{{ errors.password }}</p>
           </div>
 
+          <div v-if="mfaRequired">
+            <label for="mfaCode" class="mb-1.5 block text-sm font-medium text-gray-700">Authentication code</label>
+            <input
+              id="mfaCode"
+              v-model="form.mfaCode"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              placeholder="6-digit code or recovery code"
+              class="input-field"
+              autofocus
+            />
+          </div>
+
           <div class="flex items-center justify-between">
             <label class="flex items-center gap-2">
               <input v-model="form.rememberMe" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500" />
@@ -154,7 +250,7 @@ function handleOAuth(provider: 'google' | 'github' | 'microsoft') {
             <a href="#" class="text-sm font-medium text-brand-600 hover:text-brand-500">Forgot password?</a>
           </div>
 
-          <button type="submit" :disabled="loading" class="btn-primary w-full gap-2">
+          <button type="submit" :disabled="loading || googleBusy" class="btn-primary w-full gap-2">
             <LogIn class="h-4 w-4" />
             {{ loading ? 'Signing in...' : 'Sign in' }}
           </button>

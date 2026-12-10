@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { User } from '@/types'
+import { adminApi } from '@/api/admin'
 import {
   Search,
   Filter,
   UserPlus,
   MoreHorizontal,
-  Mail,
   Shield,
-  Ban,
   RefreshCw,
   ChevronDown,
 } from 'lucide-vue-next'
 
 const loading = ref(true)
 const users = ref<User[]>([])
+const loadError = ref('')
 const searchQuery = ref('')
 const roleFilter = ref('all')
 const statusFilter = ref('all')
@@ -25,6 +25,7 @@ const showInviteModal = ref(false)
 const roleOptions = [
   { value: 'all', label: 'All Roles' },
   { value: 'super_admin', label: 'Super Admin' },
+  { value: 'owner', label: 'Owner' },
   { value: 'admin', label: 'Admin' },
   { value: 'member', label: 'Member' },
   { value: 'viewer', label: 'Viewer' },
@@ -33,6 +34,7 @@ const roleOptions = [
 const statusOptions = [
   { value: 'all', label: 'All Statuses' },
   { value: 'active', label: 'Active' },
+  { value: 'invited', label: 'Invited' },
   { value: 'inactive', label: 'Inactive' },
   { value: 'suspended', label: 'Suspended' },
 ]
@@ -43,7 +45,7 @@ const filteredUsers = computed(() => {
     const q = searchQuery.value.toLowerCase()
     result = result.filter(
       (u) =>
-        u.name.toLowerCase().includes(q) ||
+        (u.name || '').toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q),
     )
   }
@@ -66,6 +68,7 @@ const totalPages = computed(() => Math.ceil(filteredUsers.value.length / pageSiz
 function roleBadgeClass(role: string): string {
   switch (role) {
     case 'super_admin': return 'bg-purple-100 text-purple-700'
+    case 'owner': return 'bg-indigo-100 text-indigo-700'
     case 'admin': return 'bg-blue-100 text-blue-700'
     case 'member': return 'bg-green-100 text-green-700'
     case 'viewer': return 'bg-gray-100 text-gray-700'
@@ -76,6 +79,7 @@ function roleBadgeClass(role: string): string {
 function statusBadgeClass(status: string): string {
   switch (status) {
     case 'active': return 'bg-green-100 text-green-700'
+    case 'invited': return 'bg-blue-100 text-blue-700'
     case 'inactive': return 'bg-gray-100 text-gray-600'
     case 'suspended': return 'bg-red-100 text-red-700'
     default: return 'bg-gray-100 text-gray-600'
@@ -99,16 +103,9 @@ function resetFilters() {
 
 onMounted(async () => {
   try {
-    users.value = [
-      { id: '1', name: 'John Doe', email: 'john@acme.com', role: 'admin', status: 'active', avatarUrl: '', tenantId: 't-001', mfaEnabled: true, createdAt: '2025-11-15T08:00:00Z', lastLoginAt: '2026-03-12T10:30:00Z' },
-      { id: '2', name: 'Jane Smith', email: 'jane@acme.com', role: 'member', status: 'active', avatarUrl: '', tenantId: 't-001', mfaEnabled: false, createdAt: '2025-12-01T10:00:00Z', lastLoginAt: '2026-03-12T09:15:00Z' },
-      { id: '3', name: 'Mike Chen', email: 'mike@techstart.io', role: 'admin', status: 'active', avatarUrl: '', tenantId: 't-002', mfaEnabled: true, createdAt: '2026-01-10T14:00:00Z', lastLoginAt: '2026-03-10T15:45:00Z' },
-      { id: '4', name: 'Sarah Kim', email: 'sarah@techstart.io', role: 'member', status: 'inactive', avatarUrl: '', tenantId: 't-002', mfaEnabled: false, createdAt: '2026-01-20T09:00:00Z', lastLoginAt: '2026-02-28T11:00:00Z' },
-      { id: '5', name: 'Admin User', email: 'admin@cloudhive.io', role: 'super_admin', status: 'active', avatarUrl: '', tenantId: 't-000', mfaEnabled: true, createdAt: '2025-10-01T00:00:00Z', lastLoginAt: '2026-03-12T08:00:00Z' },
-      { id: '6', name: 'Bob Wilson', email: 'bob@acme.com', role: 'viewer', status: 'active', avatarUrl: '', tenantId: 't-001', mfaEnabled: false, createdAt: '2026-02-14T16:00:00Z', lastLoginAt: '2026-03-11T14:20:00Z' },
-      { id: '7', name: 'Alice Brown', email: 'alice@newco.io', role: 'admin', status: 'suspended', avatarUrl: '', tenantId: 't-003', mfaEnabled: true, createdAt: '2026-01-05T12:00:00Z', lastLoginAt: '2026-02-15T10:00:00Z' },
-      { id: '8', name: 'Tom Baker', email: 'tom@acme.com', role: 'member', status: 'active', avatarUrl: '', tenantId: 't-001', mfaEnabled: false, createdAt: '2026-03-01T08:00:00Z', lastLoginAt: '2026-03-11T17:30:00Z' },
-    ]
+    users.value = await adminApi.users()
+  } catch (err: unknown) {
+    loadError.value = (err as { message?: string }).message || 'Could not load users'
   } finally {
     loading.value = false
   }
@@ -185,6 +182,7 @@ onMounted(async () => {
     <!-- Users Table -->
     <div class="card overflow-hidden p-0">
       <div class="overflow-x-auto">
+        <p v-if="loadError" class="px-6 py-4 text-sm text-red-600">{{ loadError }}</p>
         <table class="w-full text-left text-sm">
           <thead class="border-b border-gray-200 bg-gray-50">
             <tr>
@@ -211,10 +209,10 @@ onMounted(async () => {
               <td class="px-6 py-4">
                 <div class="flex items-center gap-3">
                   <div class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-brand-100 text-sm font-semibold text-brand-700">
-                    {{ user.name.split(' ').map(n => n[0]).join('') }}
+                    {{ (user.name || user.email).split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() }}
                   </div>
                   <div>
-                    <p class="font-medium text-gray-900">{{ user.name }}</p>
+                    <p class="font-medium text-gray-900">{{ user.name || '(invited)' }}</p>
                     <p class="text-xs text-gray-500">{{ user.email }}</p>
                   </div>
                 </div>

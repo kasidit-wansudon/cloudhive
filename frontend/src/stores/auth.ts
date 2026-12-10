@@ -75,6 +75,20 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /** Signs in with tokens obtained elsewhere (social sign-in callback). */
+  async function loginWithTokens(t: AuthTokens) {
+    storeTokens(t)
+    tokens.value = t
+    try {
+      user.value = await authApi.me()
+    } catch (err) {
+      clearTokens()
+      tokens.value = null
+      user.value = null
+      throw err
+    }
+  }
+
   async function logout() {
     try {
       await authApi.logout()
@@ -116,6 +130,7 @@ export const useAuthStore = defineStore('auth', () => {
     initialize,
     login,
     register,
+    loginWithTokens,
     logout,
     refreshToken,
     updateProfile,

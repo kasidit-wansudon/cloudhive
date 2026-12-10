@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
 import { useBillingStore } from '@/stores/billing'
+import { billingApi } from '@/api/billing'
 import { useNotification } from '@/composables/useNotification'
 import {
   CreditCard,
@@ -53,11 +54,22 @@ async function handleUpgrade(planId: string) {
   upgradeLoading.value = planId
   try {
     await billingStore.subscribe(planId, billingCycle.value)
+    await billingStore.fetchUsage()
     success('Plan updated', 'Your subscription has been updated successfully.')
   } catch {
     showError('Upgrade failed', 'Could not update your plan. Please try again.')
   } finally {
     upgradeLoading.value = null
+  }
+}
+
+async function handleResume() {
+  try {
+    await billingApi.resumeSubscription()
+    await billingStore.fetchSubscription()
+    success('Subscription resumed', 'Your plan will renew as usual.')
+  } catch {
+    showError('Resume failed', 'Could not resume subscription. Please try again.')
   }
 }
 
@@ -107,7 +119,7 @@ function formatCurrency(amount: number): string {
           </p>
         </div>
         <div class="flex gap-3">
-          <button v-if="billingStore.isCancelled" class="btn-primary" @click="billingStore.fetchSubscription()">Resume Plan</button>
+          <button v-if="billingStore.isCancelled" class="btn-primary" @click="handleResume">Resume Plan</button>
           <button v-else-if="billingStore.isSubscribed" class="btn-secondary text-red-600 hover:text-red-700" @click="handleCancel">
             Cancel Plan
           </button>

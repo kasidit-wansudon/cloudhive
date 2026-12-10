@@ -2,7 +2,6 @@
 import { ref, computed, onMounted } from 'vue'
 import { tenantsApi } from '@/api/tenants'
 import { useNotification } from '@/composables/useNotification'
-import DataTable from '@/components/DataTable.vue'
 import type { Tenant, PaginatedResponse } from '@/types'
 import {
   Search,
@@ -58,18 +57,10 @@ async function fetchTenants() {
     })
     tenants.value = response.data
     totalTenants.value = response.total
-  } catch {
-    // Use mock data on error
-    tenants.value = [
-      { id: '1', name: 'Acme Corporation', slug: 'acme-corp', plan: 'enterprise', status: 'active', ownerId: 'u1', userCount: 145, createdAt: '2025-06-15T00:00:00Z', updatedAt: '2026-03-10T00:00:00Z', settings: {} },
-      { id: '2', name: 'TechStart Inc', slug: 'techstart', plan: 'professional', status: 'active', ownerId: 'u2', userCount: 32, createdAt: '2025-09-20T00:00:00Z', updatedAt: '2026-03-11T00:00:00Z', settings: {} },
-      { id: '3', name: 'GreenLeaf Labs', slug: 'greenleaf', plan: 'starter', status: 'trial', ownerId: 'u3', userCount: 8, createdAt: '2026-02-28T00:00:00Z', updatedAt: '2026-03-12T00:00:00Z', settings: {} },
-      { id: '4', name: 'DataFlow Systems', slug: 'dataflow', plan: 'professional', status: 'active', ownerId: 'u4', userCount: 67, createdAt: '2025-11-05T00:00:00Z', updatedAt: '2026-03-09T00:00:00Z', settings: {} },
-      { id: '5', name: 'Sunset Media', slug: 'sunset-media', plan: 'starter', status: 'suspended', ownerId: 'u5', userCount: 12, createdAt: '2025-08-12T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z', settings: {} },
-      { id: '6', name: 'Nova Analytics', slug: 'nova-analytics', plan: 'enterprise', status: 'active', ownerId: 'u6', userCount: 89, createdAt: '2025-07-03T00:00:00Z', updatedAt: '2026-03-12T00:00:00Z', settings: {} },
-      { id: '7', name: 'PixelPerfect Design', slug: 'pixelperfect', plan: 'free', status: 'active', ownerId: 'u7', userCount: 3, createdAt: '2026-01-10T00:00:00Z', updatedAt: '2026-03-05T00:00:00Z', settings: {} },
-    ]
-    totalTenants.value = tenants.value.length
+  } catch (err: unknown) {
+    tenants.value = []
+    totalTenants.value = 0
+    showError('Could not load tenants', (err as { message?: string }).message || 'Please try again.')
   } finally {
     loading.value = false
   }

@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -22,58 +21,39 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/kasidit-wansudon/cloudhive/internal/admin"
-	"github.com/kasidit-wansudon/cloudhive/internal/admin/analytics"
-	"github.com/kasidit-wansudon/cloudhive/internal/admin/audit"
-	"github.com/kasidit-wansudon/cloudhive/internal/admin/impersonate"
-	"github.com/kasidit-wansudon/cloudhive/internal/auth"
 	authjwt "github.com/kasidit-wansudon/cloudhive/internal/auth/jwt"
 	authmfa "github.com/kasidit-wansudon/cloudhive/internal/auth/mfa"
-	authmw "github.com/kasidit-wansudon/cloudhive/internal/auth/middleware"
-	"github.com/kasidit-wansudon/cloudhive/internal/auth/oauth"
-	"github.com/kasidit-wansudon/cloudhive/internal/billing"
-	"github.com/kasidit-wansudon/cloudhive/internal/billing/invoice"
-	"github.com/kasidit-wansudon/cloudhive/internal/billing/subscription"
-	"github.com/kasidit-wansudon/cloudhive/internal/billing/usage"
-	"github.com/kasidit-wansudon/cloudhive/internal/billing/webhook"
 	"github.com/kasidit-wansudon/cloudhive/internal/notification/realtime"
 	"github.com/kasidit-wansudon/cloudhive/internal/pkg/cache"
 	"github.com/kasidit-wansudon/cloudhive/internal/pkg/logger"
 	"github.com/kasidit-wansudon/cloudhive/internal/pkg/queue"
-	"github.com/kasidit-wansudon/cloudhive/internal/rbac"
-	"github.com/kasidit-wansudon/cloudhive/internal/rbac/policy"
-	"github.com/kasidit-wansudon/cloudhive/internal/rbac/resource"
 	"github.com/kasidit-wansudon/cloudhive/internal/storage"
-	"github.com/kasidit-wansudon/cloudhive/internal/tenant"
-	tenantcfg "github.com/kasidit-wansudon/cloudhive/internal/tenant/config"
-	"github.com/kasidit-wansudon/cloudhive/internal/tenant/isolation"
-	"github.com/kasidit-wansudon/cloudhive/internal/tenant/resolver"
 )
 
 // appConfig holds all configuration values extracted from environment variables.
 type appConfig struct {
-	Port            int
-	Host            string
-	Env             string
-	LogLevel        string
-	LogFormat       string
-	DatabaseURL     string
-	RedisHost       string
-	RedisPort       int
-	RedisPassword   string
-	RedisDB         int
-	NatsURL         string
-	JWTAccessSecret string
-	JWTRefreshSecret string
-	CORSOrigins     []string
-	BaseDomain      string
-	ShutdownTimeout time.Duration
-	StorageProvider string
-	StorageRoot     string
-	StorageRegion   string
-	StorageKey      string
-	StorageSecret   string
-	StorageProject  string
+	Port                int
+	Host                string
+	Env                 string
+	LogLevel            string
+	LogFormat           string
+	DatabaseURL         string
+	RedisHost           string
+	RedisPort           int
+	RedisPassword       string
+	RedisDB             int
+	NatsURL             string
+	JWTAccessSecret     string
+	JWTRefreshSecret    string
+	CORSOrigins         []string
+	BaseDomain          string
+	ShutdownTimeout     time.Duration
+	StorageProvider     string
+	StorageRoot         string
+	StorageRegion       string
+	StorageKey          string
+	StorageSecret       string
+	StorageProject      string
 	StripeWebhookSecret string
 }
 
@@ -136,87 +116,47 @@ func main() {
 	}
 	log.Info("database connection established")
 
-	// ---- Standard database/sql connection (for tenant services) ----
-	stdDB, err := sql.Open("pgx", cfg.DatabaseURL)
-	if err != nil {
-		log.WithError(err).Fatal("failed to open sql.DB")
+	// ---- Redis cache / NATS queue (optional) ----
+	// The /api/v1 handlers do not depend on either; set REDIS_HOST=off or NATS_URL=off
+	// to run without them (e.g. on a free host with only Postgres).
+	var redisCache *cache.Cache
+	if cfg.RedisHost != "off" {
+		redisCache, err = cache.NewRedisClient(ctx, cache.Config{
+			Host:     cfg.RedisHost,
+			Port:     cfg.RedisPort,
+			Password: cfg.RedisPassword,
+			DB:       cfg.RedisDB,
+		})
+		if err != nil {
+			log.WithError(err).Fatal("failed to connect to Redis")
+		}
+		defer redisCache.Close()
+		log.Info("redis connection established")
 	}
-	defer stdDB.Close()
-	stdDB.SetMaxOpenConns(20)
-	stdDB.SetMaxIdleConns(5)
-	stdDB.SetConnMaxLifetime(30 * time.Minute)
 
-	// ---- Redis cache ----
-	redisCache, err := cache.NewRedisClient(ctx, cache.Config{
-		Host:     cfg.RedisHost,
-		Port:     cfg.RedisPort,
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
-	if err != nil {
-		log.WithError(err).Fatal("failed to connect to Redis")
+	var q *queue.Queue
+	if cfg.NatsURL != "off" {
+		q, err = queue.NewQueue(queue.Config{
+			URL:  cfg.NatsURL,
+			Name: "cloudhive-api",
+		})
+		if err != nil {
+			log.WithError(err).Fatal("failed to connect to NATS")
+		}
+		defer q.Close()
+		log.Info("NATS connection established")
 	}
-	defer redisCache.Close()
-	log.Info("redis connection established")
-
-	// ---- NATS queue ----
-	q, err := queue.NewQueue(queue.Config{
-		URL:  cfg.NatsURL,
-		Name: "cloudhive-api",
-	})
-	if err != nil {
-		log.WithError(err).Fatal("failed to connect to NATS")
-	}
-	defer q.Close()
-	log.Info("NATS connection established")
 
 	// ---- JWT and MFA services ----
 	jwtCfg := authjwt.DefaultConfig(cfg.JWTAccessSecret, cfg.JWTRefreshSecret)
 	jwtService := authjwt.NewService(jwtCfg)
 	mfaService := authmfa.NewService("CloudHive")
-	oauthRegistry := oauth.NewRegistry()
 
-	// ---- Auth service ----
-	authCacheAdapter := &authCacheStore{c: redisCache}
-	authUserStore := &dbUserStore{db: stdDB}
-	authService := auth.NewAuthService(authUserStore, authCacheAdapter, jwtService, mfaService, oauthRegistry)
-	authHandler := auth.NewAuthHandler(authService, oauthRegistry)
-
-	// ---- Tenant services ----
-	configCacheAdapter := &configCacheStore{c: redisCache}
-	configService := tenantcfg.NewConfigService(stdDB, configCacheAdapter)
-	schemaIsolator := isolation.NewSchemaIsolator(stdDB)
-	tenantService := tenant.NewTenantService(stdDB, schemaIsolator, configService)
-	tenantHandler := tenant.NewTenantHandler(tenantService, configService)
-
-	// ---- Tenant resolver ----
-	headerResolver := resolver.NewHeaderResolver("X-Tenant-ID", func(id string) (*resolver.Tenant, error) {
-		return tenantService.GetByID(ctx, id)
-	})
-	subdomainResolver := resolver.NewSubdomainResolver(cfg.BaseDomain, func(slug string) (*resolver.Tenant, error) {
-		return tenantService.GetBySlug(ctx, slug)
-	})
-	_ = resolver.NewChainResolver(headerResolver, subdomainResolver)
-
-	// ---- RBAC ----
-	policyEngine := policy.NewPolicyEngine()
-	resourceService := resource.NewResourceService()
-	rbacHandler := rbac.NewRBACHandler(policyEngine, resourceService)
-
-	// ---- Billing services ----
-	billingLog := log.WithField("component", "billing")
-	subService := subscription.NewSubscriptionService(nil, nil, billingLog)
-	usageService := usage.NewUsageService(nil, nil, billingLog)
-	invoiceService := invoice.NewInvoiceService(nil, nil, billingLog)
-	webhookHandler := webhook.NewWebhookHandler(cfg.StripeWebhookSecret, nil, nil, nil, nil, nil, billingLog)
-	billingHandler := billing.NewBillingHandler(subService, usageService, invoiceService, webhookHandler, log)
-
-	// ---- Admin services ----
-	analyticsService := analytics.NewAnalyticsService(pool)
-	impersonationService := impersonate.NewImpersonationService(pool)
-	auditService := audit.NewAuditService(pool, 5*time.Second, 100)
-	defer auditService.Close()
-	adminHandler := admin.NewAdminHandler(pool, analyticsService, impersonationService, auditService, log)
+	// ---- HTTP API (/api/v1) ----
+	// The legacy per-package handlers (internal/*/handler.go) are not mounted: they were
+	// unauthenticated and their SQL does not match migrations/. See cmd/api/v1*.go.
+	api := newV1API(pool, jwtService, mfaService, log,
+		envStr("BILLING_PROVIDER", defaultBillingProvider(cfg.Env)) == "local")
 
 	// ---- Storage ----
 	store, err := storage.NewStorage(storage.Config{
@@ -237,6 +177,20 @@ func main() {
 	go wsHub.Run()
 	_ = q // queue available for publishing jobs
 
+	api.health = func(ctx context.Context) []healthCheck {
+		checks := []healthCheck{
+			probe("API Server", func() error { return nil }),
+			probe("PostgreSQL", func() error { return pool.Ping(ctx) }),
+		}
+		if redisCache != nil {
+			checks = append(checks, probe("Redis", func() error { return redisCache.HealthCheck(ctx) }))
+		}
+		if q != nil {
+			checks = append(checks, probe("NATS", q.HealthCheck))
+		}
+		return checks
+	}
+
 	// ---- Router ----
 	mux := http.NewServeMux()
 
@@ -254,12 +208,16 @@ func main() {
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "not_ready", "error": err.Error()})
 			return
 		}
-		if err := redisCache.HealthCheck(r.Context()); err != nil {
+		if redisCache == nil {
+			// disabled
+		} else if err := redisCache.HealthCheck(r.Context()); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "not_ready", "error": err.Error()})
 			return
 		}
-		if err := q.HealthCheck(); err != nil {
+		if q == nil {
+			// disabled
+		} else if err := q.HealthCheck(); err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "not_ready", "error": err.Error()})
 			return
@@ -271,12 +229,8 @@ func main() {
 	// WebSocket endpoint.
 	mux.HandleFunc("/ws", wsHub.ServeWS)
 
-	// Route groups: each handler registers its own route patterns.
-	authHandler.RegisterRoutes(mux)
-	tenantHandler.RegisterRoutes(mux)
-	billingHandler.RegisterRoutes(mux)
-	rbacHandler.RegisterRoutes(mux)
-	adminHandler.RegisterRoutes(mux)
+	// Application API.
+	mux.Handle("/api/v1/", http.StripPrefix("/api/v1", api.Handler()))
 
 	// ---- Middleware stack ----
 	// Applied outermost-first: CORS -> RequestID -> Logging -> Recovery
@@ -326,129 +280,7 @@ func main() {
 		log.WithError(err).Error("server shutdown error")
 	}
 
-	log.Info("flushing audit log")
-	_ = auditService.Flush(shutdownCtx)
-
 	log.Info("cleanup complete, exiting")
-}
-
-// ==================== Interface adapters ====================
-
-// authCacheStore adapts *cache.Cache to auth.CacheStore.
-type authCacheStore struct {
-	c *cache.Cache
-}
-
-func (a *authCacheStore) Set(ctx context.Context, key string, value interface{}, ttl time.Duration) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Errorf("marshal cache value: %w", err)
-	}
-	return a.c.SetWithTTL(ctx, key, string(data), ttl)
-}
-
-func (a *authCacheStore) Get(ctx context.Context, key string) (string, error) {
-	return a.c.Get(ctx, key)
-}
-
-func (a *authCacheStore) Delete(ctx context.Context, key string) error {
-	return a.c.Delete(ctx, key)
-}
-
-// configCacheStore adapts *cache.Cache to tenantcfg.CacheStore.
-type configCacheStore struct {
-	c *cache.Cache
-}
-
-func (cc *configCacheStore) Get(ctx context.Context, key string) (string, error) {
-	return cc.c.Get(ctx, key)
-}
-
-func (cc *configCacheStore) Set(ctx context.Context, key string, value string, ttl time.Duration) error {
-	return cc.c.SetWithTTL(ctx, key, value, ttl)
-}
-
-func (cc *configCacheStore) Del(ctx context.Context, key string) error {
-	return cc.c.Delete(ctx, key)
-}
-
-// dbUserStore adapts *sql.DB to auth.UserStore.
-type dbUserStore struct {
-	db *sql.DB
-}
-
-func (s *dbUserStore) CreateUser(ctx context.Context, user *auth.User) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (id, email, name, password_hash, tenant_id, role, mfa_enabled, mfa_secret, provider, provider_id, avatar_url, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		user.ID, user.Email, user.Name, user.PasswordHash, user.TenantID, user.Role,
-		user.MFAEnabled, user.MFASecret, user.Provider, user.ProviderID, user.AvatarURL,
-		user.CreatedAt, user.UpdatedAt)
-	return err
-}
-
-func (s *dbUserStore) GetUserByEmail(ctx context.Context, email string) (*auth.User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx,
-		`SELECT id, email, name, password_hash, tenant_id, role, mfa_enabled, mfa_secret, provider, provider_id, avatar_url, created_at, updated_at
-		 FROM users WHERE email = $1`, email))
-}
-
-func (s *dbUserStore) GetUserByID(ctx context.Context, id string) (*auth.User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx,
-		`SELECT id, email, name, password_hash, tenant_id, role, mfa_enabled, mfa_secret, provider, provider_id, avatar_url, created_at, updated_at
-		 FROM users WHERE id = $1`, id))
-}
-
-func (s *dbUserStore) GetUserByProvider(ctx context.Context, provider, providerID string) (*auth.User, error) {
-	return s.scanUser(s.db.QueryRowContext(ctx,
-		`SELECT id, email, name, password_hash, tenant_id, role, mfa_enabled, mfa_secret, provider, provider_id, avatar_url, created_at, updated_at
-		 FROM users WHERE provider = $1 AND provider_id = $2`, provider, providerID))
-}
-
-func (s *dbUserStore) UpdateUser(ctx context.Context, user *auth.User) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE users SET email=$1, name=$2, password_hash=$3, tenant_id=$4, role=$5,
-		 mfa_enabled=$6, mfa_secret=$7, provider=$8, provider_id=$9, avatar_url=$10, updated_at=$11
-		 WHERE id=$12`,
-		user.Email, user.Name, user.PasswordHash, user.TenantID, user.Role,
-		user.MFAEnabled, user.MFASecret, user.Provider, user.ProviderID, user.AvatarURL,
-		user.UpdatedAt, user.ID)
-	return err
-}
-
-func (s *dbUserStore) StoreResetToken(ctx context.Context, userID, token string, expiresAt time.Time) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO password_reset_tokens (token, user_id, expires_at) VALUES ($1, $2, $3)`,
-		token, userID, expiresAt)
-	return err
-}
-
-func (s *dbUserStore) GetResetToken(ctx context.Context, token string) (string, error) {
-	var userID string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT user_id FROM password_reset_tokens WHERE token = $1 AND expires_at > NOW()`,
-		token).Scan(&userID)
-	if err != nil {
-		return "", err
-	}
-	return userID, nil
-}
-
-func (s *dbUserStore) DeleteResetToken(ctx context.Context, token string) error {
-	_, err := s.db.ExecContext(ctx,
-		`DELETE FROM password_reset_tokens WHERE token = $1`, token)
-	return err
-}
-
-func (s *dbUserStore) scanUser(row *sql.Row) (*auth.User, error) {
-	u := &auth.User{}
-	err := row.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.TenantID, &u.Role,
-		&u.MFAEnabled, &u.MFASecret, &u.Provider, &u.ProviderID, &u.AvatarURL,
-		&u.CreatedAt, &u.UpdatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return u, nil
 }
 
 // ==================== Middleware ====================
@@ -546,6 +378,11 @@ func envInt(key string, fallback int) int {
 	return n
 }
 
-// Ensure the authmw package is referenced so the import is not unused.
-// The middleware functions are available for protected route groups.
-var _ = authmw.Chain
+// defaultBillingProvider: in development paid plans activate locally without a charge;
+// elsewhere they are refused until a real payment provider is wired in.
+func defaultBillingProvider(env string) string {
+	if env == "development" {
+		return "local"
+	}
+	return "none"
+}

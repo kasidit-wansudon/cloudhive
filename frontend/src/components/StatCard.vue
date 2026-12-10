@@ -5,13 +5,13 @@ import { TrendingUp, TrendingDown } from 'lucide-vue-next'
 const props = defineProps<{
   label: string
   value: string
-  trend?: number
+  trend?: number | null // null/undefined: no trend arrow (e.g. no data to compare)
   trendLabel?: string
 }>()
 
 const trendIsPositive = computed(() => (props.trend ?? 0) >= 0)
 const formattedTrend = computed(() => {
-  if (props.trend === undefined) return ''
+  if (props.trend == null) return ''
   const abs = Math.abs(props.trend)
   return `${abs.toFixed(1)}%`
 })
@@ -27,8 +27,9 @@ const formattedTrend = computed(() => {
     </div>
     <div>
       <p class="text-2xl font-bold text-gray-900">{{ value }}</p>
-      <div v-if="trend !== undefined" class="mt-1 flex items-center gap-1">
+      <div v-if="trend != null || trendLabel" class="mt-1 flex items-center gap-1">
         <span
+          v-if="trend != null"
           class="inline-flex items-center gap-0.5 text-xs font-medium"
           :class="trendIsPositive ? 'text-green-600' : 'text-red-600'"
         >

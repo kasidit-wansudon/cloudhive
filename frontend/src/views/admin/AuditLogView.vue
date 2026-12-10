@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import type { AuditEntry } from '@/types'
+import { adminApi } from '@/api/admin'
 import {
   Search,
   Filter,
@@ -18,6 +19,7 @@ import {
 
 const loading = ref(true)
 const entries = ref<AuditEntry[]>([])
+const loadError = ref('')
 const searchQuery = ref('')
 const actionFilter = ref('all')
 const dateFrom = ref('')
@@ -27,15 +29,18 @@ const pageSize = ref(25)
 
 const actionTypes = [
   { value: 'all', label: 'All Actions' },
-  { value: 'auth.login', label: 'Login' },
-  { value: 'auth.logout', label: 'Logout' },
-  { value: 'user.create', label: 'User Created' },
-  { value: 'user.update', label: 'User Updated' },
-  { value: 'user.delete', label: 'User Deleted' },
-  { value: 'tenant.create', label: 'Tenant Created' },
-  { value: 'tenant.update', label: 'Tenant Updated' },
-  { value: 'billing.subscribe', label: 'Subscription' },
-  { value: 'settings.update', label: 'Settings Changed' },
+  { value: 'user.login', label: 'Login' },
+  { value: 'user.registered', label: 'User Registered' },
+  { value: 'user.password_changed', label: 'Password Changed' },
+  { value: 'user.mfa_enabled', label: 'MFA Enabled' },
+  { value: 'user.mfa_disabled', label: 'MFA Disabled' },
+  { value: 'tenant.created', label: 'Tenant Created' },
+  { value: 'tenant.updated', label: 'Tenant Updated' },
+  { value: 'tenant.suspended', label: 'Tenant Suspended' },
+  { value: 'member.invited', label: 'Member Invited' },
+  { value: 'member.removed', label: 'Member Removed' },
+  { value: 'member.role_changed', label: 'Role Changed' },
+  { value: 'billing.plan_changed', label: 'Plan Changed' },
 ]
 
 const filteredEntries = computed(() => {
@@ -73,20 +78,21 @@ const paginatedEntries = computed(() => {
 const totalPages = computed(() => Math.ceil(filteredEntries.value.length / pageSize.value))
 
 function actionIcon(action: string) {
-  if (action.startsWith('auth.login')) return LogIn
-  if (action.startsWith('auth')) return Shield
-  if (action.startsWith('user.create') || action.startsWith('user.invite')) return UserPlus
-  if (action.startsWith('user.delete')) return Trash2
-  if (action.startsWith('user')) return User
-  if (action.startsWith('settings')) return Settings
+  if (action === 'user.login') return LogIn
+  if (action.includes('mfa') || action.includes('password')) return Shield
+  if (action === 'user.registered' || action === 'member.invited') return UserPlus
+  if (action.includes('removed') || action.includes('deleted')) return Trash2
+  if (action.startsWith('user') || action.startsWith('member')) return User
+  if (action.startsWith('tenant') || action.startsWith('billing')) return Settings
   return Clock
 }
 
 function actionColor(action: string): string {
   if (action.includes('delete') || action.includes('suspend')) return 'bg-red-100 text-red-600'
-  if (action.includes('create') || action.includes('invite')) return 'bg-green-100 text-green-600'
-  if (action.includes('login') || action.includes('auth')) return 'bg-blue-100 text-blue-600'
-  if (action.includes('update') || action.includes('settings')) return 'bg-amber-100 text-amber-600'
+  if (action.includes('removed') || action.includes('mfa_disabled')) return 'bg-red-100 text-red-600'
+  if (action.includes('create') || action.includes('invite') || action.includes('registered')) return 'bg-green-100 text-green-600'
+  if (action.includes('login') || action.includes('mfa') || action.includes('password')) return 'bg-blue-100 text-blue-600'
+  if (action.includes('update') || action.includes('changed') || action.startsWith('billing')) return 'bg-amber-100 text-amber-600'
   return 'bg-gray-100 text-gray-600'
 }
 
@@ -132,16 +138,9 @@ function resetFilters() {
 
 onMounted(async () => {
   try {
-    entries.value = [
-      { id: '1', actor: 'John Doe', actorEmail: 'john@acme.com', action: 'auth.login', resource: 'session', resourceId: 's-001', details: {}, ipAddress: '192.168.1.10', userAgent: 'Chrome/122', timestamp: '2026-03-12T10:30:00Z' },
-      { id: '2', actor: 'Jane Smith', actorEmail: 'jane@acme.com', action: 'user.create', resource: 'user', resourceId: 'u-045', details: { email: 'new@acme.com' }, ipAddress: '10.0.0.5', userAgent: 'Firefox/124', timestamp: '2026-03-12T09:15:00Z' },
-      { id: '3', actor: 'System', actorEmail: 'system@cloudhive.io', action: 'billing.subscribe', resource: 'subscription', resourceId: 'sub-012', details: { plan: 'professional' }, ipAddress: '127.0.0.1', userAgent: 'Internal', timestamp: '2026-03-11T16:45:00Z' },
-      { id: '4', actor: 'Admin User', actorEmail: 'admin@cloudhive.io', action: 'tenant.update', resource: 'tenant', resourceId: 't-003', details: { field: 'status', value: 'suspended' }, ipAddress: '10.0.0.1', userAgent: 'Chrome/122', timestamp: '2026-03-11T14:20:00Z' },
-      { id: '5', actor: 'Jane Smith', actorEmail: 'jane@acme.com', action: 'settings.update', resource: 'tenant_settings', resourceId: 't-001', details: { setting: 'notifications' }, ipAddress: '10.0.0.5', userAgent: 'Firefox/124', timestamp: '2026-03-11T11:00:00Z' },
-      { id: '6', actor: 'John Doe', actorEmail: 'john@acme.com', action: 'user.delete', resource: 'user', resourceId: 'u-023', details: {}, ipAddress: '192.168.1.10', userAgent: 'Chrome/122', timestamp: '2026-03-10T17:30:00Z' },
-      { id: '7', actor: 'Mike Chen', actorEmail: 'mike@techstart.io', action: 'auth.login', resource: 'session', resourceId: 's-002', details: {}, ipAddress: '172.16.0.20', userAgent: 'Safari/17', timestamp: '2026-03-10T15:45:00Z' },
-      { id: '8', actor: 'Admin User', actorEmail: 'admin@cloudhive.io', action: 'tenant.create', resource: 'tenant', resourceId: 't-008', details: { name: 'NewCo Labs' }, ipAddress: '10.0.0.1', userAgent: 'Chrome/122', timestamp: '2026-03-10T10:00:00Z' },
-    ]
+    entries.value = await adminApi.audit()
+  } catch (err: unknown) {
+    loadError.value = (err as { message?: string }).message || 'Could not load audit log'
   } finally {
     loading.value = false
   }
@@ -203,6 +202,7 @@ onMounted(async () => {
     <!-- Audit Log Table -->
     <div class="card overflow-hidden p-0">
       <div class="overflow-x-auto">
+        <p v-if="loadError" class="px-6 py-4 text-sm text-red-600">{{ loadError }}</p>
         <table class="w-full text-left text-sm">
           <thead class="border-b border-gray-200 bg-gray-50">
             <tr>

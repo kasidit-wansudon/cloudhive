@@ -164,7 +164,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string
 
 	var files []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") && !strings.HasSuffix(e.Name(), ".down.sql") {
 			files = append(files, e.Name())
 		}
 	}

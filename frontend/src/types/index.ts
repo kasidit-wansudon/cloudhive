@@ -154,6 +154,7 @@ export interface AuthTokens {
 export interface LoginRequest {
   email: string
   password: string
+  mfaCode?: string
   rememberMe?: boolean
 }
 

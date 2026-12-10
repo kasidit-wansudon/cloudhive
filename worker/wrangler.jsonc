@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cloudhive",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "cloudhive.kasion.dev", "custom_domain": true }],
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/health"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "cloudhive", "database_id": "1150a1e6-2a17-435a-b7a0-7eb35b2841ec", "migrations_dir": "migrations" }
+  ],
+  // Public demo: paid plans activate without a charge.
+  // Secrets (set with `wrangler secret put`): JWT_ACCESS_SECRET, JWT_REFRESH_SECRET.
+  // Platform admins are granted only from the CLI (emails are not verified, so never by email at signup):
+  //   wrangler d1 execute cloudhive --remote --command "UPDATE users SET is_platform_admin = 1 WHERE email = '<you>'"
+  "vars": { "BILLING_PROVIDER": "local", "FIREBASE_PROJECT_ID": "kasion-dev" },
+  "observability": { "enabled": true }
+}

@@ -61,7 +61,10 @@ apiClient.interceptors.response.use(
   async (error: AxiosError<{ message?: string; code?: string; details?: Record<string, string[]> }>) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    // A 401 from the auth endpoints themselves (bad password, MFA needed) is not an expired session.
+    const isAuthEndpoint = /\/auth\/(login|register|refresh|firebase)$/.test(originalRequest?.url ?? '')
+
+    if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({
