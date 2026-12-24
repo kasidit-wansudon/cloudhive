@@ -73,3 +73,10 @@ tmp/
 docs/swagger/swagger.json
 docs/swagger/swagger.yaml
 docs/swagger/docs.go
+
+# secrets, tool output and system files
+.dev.vars
+.wrangler/
+
+# the machine-wide ignore file hides these; this project needs them in git
+!package-lock.json
