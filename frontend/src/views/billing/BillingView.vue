@@ -40,10 +40,10 @@ onMounted(async () => {
 const displayPlans = computed<Plan[]>(() => {
   if (billingStore.plans.length > 0) return billingStore.plans
   return [
-    { id: 'free', name: 'Free', tier: 'free', description: 'For individuals and small projects', monthlyPrice: 0, yearlyPrice: 0, features: ['Up to 5 users', '1 GB storage', '1,000 API calls/mo', 'Community support'], limits: { maxUsers: 5, maxStorage: 1, maxApiCalls: 1000, maxProjects: 3 } },
-    { id: 'starter', name: 'Starter', tier: 'starter', description: 'For growing teams', monthlyPrice: 2900, yearlyPrice: 29000, features: ['Up to 25 users', '10 GB storage', '50,000 API calls/mo', 'Email support', 'Custom branding'], limits: { maxUsers: 25, maxStorage: 10, maxApiCalls: 50000, maxProjects: 20 }, isPopular: true },
-    { id: 'pro', name: 'Professional', tier: 'professional', description: 'For scaling businesses', monthlyPrice: 9900, yearlyPrice: 99000, features: ['Unlimited users', '100 GB storage', '500,000 API calls/mo', 'Priority support', 'SSO & SAML', 'Audit logs', 'Advanced analytics'], limits: { maxUsers: -1, maxStorage: 100, maxApiCalls: 500000, maxProjects: -1 } },
-    { id: 'enterprise', name: 'Enterprise', tier: 'enterprise', description: 'For large organizations', monthlyPrice: 29900, yearlyPrice: 299000, features: ['Everything in Pro', 'Dedicated support', 'SLA guarantee', 'Custom integrations', 'On-premise option', 'Compliance reports'], limits: { maxUsers: -1, maxStorage: -1, maxApiCalls: -1, maxProjects: -1 } },
+    { id: 'free', name: 'Free', tier: 'free', description: 'For individuals and small projects', monthlyPrice: 0, yearlyPrice: 0, features: ['Up to 5 users', '1 GB storage', '1,000 API calls/mo'], limits: { maxUsers: 5, maxStorage: 1, maxApiCalls: 1000, maxProjects: 3 } },
+    { id: 'starter', name: 'Starter', tier: 'starter', description: 'For growing teams', monthlyPrice: 2900, yearlyPrice: 29000, features: ['Up to 25 users', '10 GB storage', '50,000 API calls/mo'], limits: { maxUsers: 25, maxStorage: 10, maxApiCalls: 50000, maxProjects: 20 }, isPopular: true },
+    { id: 'pro', name: 'Professional', tier: 'professional', description: 'For scaling businesses', monthlyPrice: 9900, yearlyPrice: 99000, features: ['Unlimited users', '100 GB storage', '500,000 API calls/mo'], limits: { maxUsers: -1, maxStorage: 100, maxApiCalls: 500000, maxProjects: -1 } },
+    { id: 'enterprise', name: 'Enterprise', tier: 'enterprise', description: 'For large organizations', monthlyPrice: 29900, yearlyPrice: 299000, features: ['Unlimited users', 'Unlimited storage', 'Unlimited API calls'], limits: { maxUsers: -1, maxStorage: -1, maxApiCalls: -1, maxProjects: -1 } },
   ]
 })
 

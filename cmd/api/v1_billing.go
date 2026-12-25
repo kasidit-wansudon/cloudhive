@@ -29,16 +29,16 @@ type planJSON struct {
 
 var planCatalog = []planJSON{
 	{ID: "free", Name: "Free", Tier: "free", Description: "For individuals and small projects",
-		Features: []string{"Up to 5 users", "1 GB storage", "1,000 API calls/mo", "Community support"},
+		Features: []string{"Up to 5 users", "1 GB storage", "1,000 API calls/mo"},
 		Limits:   planLimits{MaxUsers: 5, MaxStorage: 1, MaxAPICalls: 1000, MaxProjects: 3}},
 	{ID: "starter", Name: "Starter", Tier: "starter", Description: "For growing teams", MonthlyPrice: 2900, YearlyPrice: 29000,
-		Features: []string{"Up to 25 users", "10 GB storage", "50,000 API calls/mo", "Email support", "Custom branding"},
+		Features: []string{"Up to 25 users", "10 GB storage", "50,000 API calls/mo"},
 		Limits:   planLimits{MaxUsers: 25, MaxStorage: 10, MaxAPICalls: 50000, MaxProjects: 20}, IsPopular: true},
 	{ID: "pro", Name: "Professional", Tier: "professional", Description: "For scaling businesses", MonthlyPrice: 9900, YearlyPrice: 99000,
-		Features: []string{"Unlimited users", "100 GB storage", "500,000 API calls/mo", "Priority support", "SSO & SAML", "Audit logs", "Advanced analytics"},
+		Features: []string{"Unlimited users", "100 GB storage", "500,000 API calls/mo"},
 		Limits:   planLimits{MaxUsers: -1, MaxStorage: 100, MaxAPICalls: 500000, MaxProjects: -1}},
 	{ID: "enterprise", Name: "Enterprise", Tier: "enterprise", Description: "For large organizations", MonthlyPrice: 29900, YearlyPrice: 299000,
-		Features: []string{"Everything in Pro", "Dedicated support", "SLA guarantee", "Custom integrations", "On-premise option", "Compliance reports"},
+		Features: []string{"Unlimited users", "Unlimited storage", "Unlimited API calls"},
 		Limits:   planLimits{MaxUsers: -1, MaxStorage: -1, MaxAPICalls: -1, MaxProjects: -1}},
 }
 
