@@ -76,9 +76,11 @@ func NewStorage(cfg Config) (Storage, error) {
 
 // ==================== Local Storage ====================
 
-// LocalStorage stores files on the local filesystem.
+// LocalStorage stores files on the local filesystem. All file access goes
+// through os.Root, so a bucket or key with ".." cannot leave the directory.
 type LocalStorage struct {
 	root string
+	dir  *os.Root
 }
 
 // NewLocalStorage creates a LocalStorage rooted at the given directory.
@@ -90,23 +92,39 @@ func NewLocalStorage(root string) (*LocalStorage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage/local: resolve root: %w", err)
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := os.MkdirAll(abs, 0o750); err != nil {
 		return nil, fmt.Errorf("storage/local: create root dir: %w", err)
 	}
-	return &LocalStorage{root: abs}, nil
+	dir, err := os.OpenRoot(abs)
+	if err != nil {
+		return nil, fmt.Errorf("storage/local: open root dir: %w", err)
+	}
+	return &LocalStorage{root: abs, dir: dir}, nil
 }
 
-func (l *LocalStorage) path(bucket, key string) string {
-	return filepath.Join(l.root, bucket, key)
+// path returns the file for a key relative to the root. A key may contain
+// folders but must stay inside its bucket.
+func (l *LocalStorage) path(bucket, key string) (string, error) {
+	b, k := filepath.FromSlash(bucket), filepath.FromSlash(key)
+	if !filepath.IsLocal(b) || filepath.Clean(b) != filepath.Base(b) || filepath.Clean(b) == "." {
+		return "", fmt.Errorf("storage/local: invalid bucket %q", bucket)
+	}
+	if !filepath.IsLocal(k) || filepath.Clean(k) == "." {
+		return "", fmt.Errorf("storage/local: invalid key %q", key)
+	}
+	return filepath.Join(b, k), nil
 }
 
 func (l *LocalStorage) Upload(_ context.Context, bucket, key string, reader io.Reader, opts UploadOptions) (*FileInfo, error) {
-	p := l.path(bucket, key)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	p, err := l.path(bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	if err := l.dir.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return nil, fmt.Errorf("storage/local: create dirs: %w", err)
 	}
 
-	f, err := os.Create(p)
+	f, err := l.dir.Create(p)
 	if err != nil {
 		return nil, fmt.Errorf("storage/local: create file: %w", err)
 	}
@@ -133,7 +151,11 @@ func (l *LocalStorage) Upload(_ context.Context, bucket, key string, reader io.R
 }
 
 func (l *LocalStorage) Download(_ context.Context, bucket, key string) (io.ReadCloser, error) {
-	f, err := os.Open(l.path(bucket, key))
+	p, err := l.path(bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	f, err := l.dir.Open(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, fmt.Errorf("storage/local: file not found: %s/%s", bucket, key)
@@ -144,13 +166,20 @@ func (l *LocalStorage) Download(_ context.Context, bucket, key string) (io.ReadC
 }
 
 func (l *LocalStorage) Delete(_ context.Context, bucket, key string) error {
-	if err := os.Remove(l.path(bucket, key)); err != nil && !os.IsNotExist(err) {
+	p, err := l.path(bucket, key)
+	if err != nil {
+		return err
+	}
+	if err := l.dir.Remove(p); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("storage/local: delete: %w", err)
 	}
 	return nil
 }
 
 func (l *LocalStorage) List(_ context.Context, bucket, prefix string) ([]FileInfo, error) {
+	if _, err := l.path(bucket, "any"); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(l.root, bucket)
 	var results []FileInfo
 
@@ -217,7 +246,11 @@ func (l *LocalStorage) GetSignedURL(_ context.Context, bucket, key string, ttl t
 }
 
 func (l *LocalStorage) Exists(_ context.Context, bucket, key string) (bool, error) {
-	_, err := os.Stat(l.path(bucket, key))
+	p, err := l.path(bucket, key)
+	if err != nil {
+		return false, err
+	}
+	_, err = l.dir.Stat(p)
 	if err == nil {
 		return true, nil
 	}
@@ -229,7 +262,7 @@ func (l *LocalStorage) Exists(_ context.Context, bucket, key string) (bool, erro
 
 func signLocal(bucket, key string, expires int64) string {
 	mac := hmac.New(sha256.New, []byte("cloudhive-dev-secret"))
-	_, _ = mac.Write([]byte(fmt.Sprintf("%s/%s/%d", bucket, key, expires)))
+	_, _ = fmt.Fprintf(mac, "%s/%s/%d", bucket, key, expires)
 	return hex.EncodeToString(mac.Sum(nil))[:16]
 }
 
@@ -319,12 +352,12 @@ func (s *S3Storage) Download(ctx context.Context, bucket, key string) (io.ReadCl
 		return nil, fmt.Errorf("storage/s3: download: %w", err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("storage/s3: object not found: %s/%s", bucket, key)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("storage/s3: download returned %d: %s", resp.StatusCode, body)
 	}
 	return resp.Body, nil
@@ -492,12 +525,12 @@ func (g *GCSStorage) Download(ctx context.Context, bucket, key string) (io.ReadC
 		return nil, fmt.Errorf("storage/gcs: download: %w", err)
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("storage/gcs: object not found: %s/%s", bucket, key)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("storage/gcs: download returned %d: %s", resp.StatusCode, body)
 	}
 	return resp.Body, nil

@@ -21,6 +21,66 @@ func newTestLocalStorage(t *testing.T) *LocalStorage {
 	return ls
 }
 
+func mustUpload(t *testing.T, ls *LocalStorage, bucket, key string, r io.Reader) {
+	t.Helper()
+	if _, err := ls.Upload(context.Background(), bucket, key, r, UploadOptions{}); err != nil {
+		t.Fatalf("upload %s/%s: %v", bucket, key, err)
+	}
+}
+
+func TestLocalStorageStaysInsideBucket(t *testing.T) {
+	parent := t.TempDir()
+	secret := filepath.Join(parent, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := NewLocalStorage(filepath.Join(parent, "root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	mustUpload(t, ls, "other", "private.txt", strings.NewReader("other tenant"))
+	if err := os.Symlink(secret, filepath.Join(ls.root, "other", "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ bucket, key string }{
+		{"bucket", "../../secret.txt"},
+		{"bucket", "../other/private.txt"},
+		{"bucket", secret},
+		{"bucket", ""},
+		{"..", "secret.txt"},
+		{".", "other/private.txt"},
+		{"", "other/private.txt"},
+		{"other", "link.txt"},
+	} {
+		if rc, err := ls.Download(ctx, tc.bucket, tc.key); err == nil {
+			_ = rc.Close()
+			t.Errorf("Download(%q, %q) was allowed", tc.bucket, tc.key)
+		}
+		if _, err := ls.Upload(ctx, tc.bucket, tc.key, strings.NewReader("x"), UploadOptions{}); err == nil {
+			t.Errorf("Upload(%q, %q) was allowed", tc.bucket, tc.key)
+		}
+		if ok, err := ls.Exists(ctx, tc.bucket, tc.key); ok || err == nil {
+			t.Errorf("Exists(%q, %q) = %v, %v; want an error", tc.bucket, tc.key, ok, err)
+		}
+	}
+	for _, key := range []string{"../../secret.txt", "../other/private.txt"} {
+		if err := ls.Delete(ctx, "bucket", key); err == nil {
+			t.Errorf("Delete(%q) was allowed", key)
+		}
+	}
+	if _, err := ls.List(ctx, "..", ""); err == nil {
+		t.Error("List of the parent directory was allowed")
+	}
+	if got, err := os.ReadFile(secret); err != nil || string(got) != "secret" {
+		t.Errorf("file outside the root changed: %q, %v", got, err)
+	}
+	if ok, err := ls.Exists(ctx, "other", "private.txt"); err != nil || !ok {
+		t.Errorf("file of the other bucket is gone: %v, %v", ok, err)
+	}
+}
+
 func TestLocalStorageUploadAndDownload(t *testing.T) {
 	ls := newTestLocalStorage(t)
 	ctx := context.Background()
@@ -75,7 +135,7 @@ func TestLocalStorageDelete(t *testing.T) {
 	ls := newTestLocalStorage(t)
 	ctx := context.Background()
 
-	ls.Upload(ctx, "bucket", "todelete.txt", strings.NewReader("data"), UploadOptions{})
+	mustUpload(t, ls, "bucket", "todelete.txt", strings.NewReader("data"))
 
 	err := ls.Delete(ctx, "bucket", "todelete.txt")
 	if err != nil {
@@ -114,7 +174,7 @@ func TestLocalStorageExists(t *testing.T) {
 		t.Error("expected file to not exist")
 	}
 
-	ls.Upload(ctx, "bucket", "present.txt", strings.NewReader("data"), UploadOptions{})
+	mustUpload(t, ls, "bucket", "present.txt", strings.NewReader("data"))
 	exists, err = ls.Exists(ctx, "bucket", "present.txt")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -128,9 +188,9 @@ func TestLocalStorageList(t *testing.T) {
 	ls := newTestLocalStorage(t)
 	ctx := context.Background()
 
-	ls.Upload(ctx, "bucket", "docs/a.txt", strings.NewReader("a"), UploadOptions{})
-	ls.Upload(ctx, "bucket", "docs/b.txt", strings.NewReader("b"), UploadOptions{})
-	ls.Upload(ctx, "bucket", "images/c.png", strings.NewReader("c"), UploadOptions{})
+	mustUpload(t, ls, "bucket", "docs/a.txt", strings.NewReader("a"))
+	mustUpload(t, ls, "bucket", "docs/b.txt", strings.NewReader("b"))
+	mustUpload(t, ls, "bucket", "images/c.png", strings.NewReader("c"))
 
 	all, err := ls.List(ctx, "bucket", "")
 	if err != nil {
