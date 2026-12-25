@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -130,7 +131,7 @@ func (s *SchemaIsolator) MigrateSchema(ctx context.Context, tenantSlug string, m
 	}
 
 	for _, f := range files {
-		body, err := os.ReadFile(f)
+		body, err := fs.ReadFile(os.DirFS(migrationsDir), filepath.Base(f))
 		if err != nil {
 			return fmt.Errorf("isolation: read migration %s: %w", f, err)
 		}
@@ -159,12 +160,12 @@ func (s *SchemaIsolator) QueryWithTenant(ctx context.Context, tenantID string, q
 	// Note: caller must close conn after consuming rows.
 
 	if err := s.SetSearchPath(ctx, conn, tenantID); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, err
 	}
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("isolation: query: %w", err)
 	}
 	return rows, nil
@@ -241,7 +242,7 @@ func NewTenantConnection(ctx context.Context, db *sql.DB, slug, schemaPrefix str
 	}
 
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET search_path TO %s, public", quoteIdent(schema))); err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("isolation: set search_path: %w", err)
 	}
 

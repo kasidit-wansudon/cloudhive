@@ -357,8 +357,9 @@ func (h *AdminHandler) ExportAuditLog(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/csv")
 		w.Header().Set("Content-Disposition", "attachment; filename=audit_export.csv")
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = w.Write(data) // #nosec G705 -- CSV or JSON sent as a download, never rendered as HTML
 }
 
 // GetHealth returns system health metrics.

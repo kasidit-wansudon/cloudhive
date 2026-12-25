@@ -187,7 +187,7 @@ func (h *AuthHandler) OAuthRedirect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	authURL := provider.AuthURL(state)
-	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect)
+	http.Redirect(w, r, authURL, http.StatusTemporaryRedirect) // #nosec G710 -- the host is the provider's constant; only the escaped state comes from the request
 }
 
 // OAuthCallback handles GET /auth/oauth/:provider/callback — completes the OAuth flow.
@@ -380,5 +380,5 @@ func writeJSON(w http.ResponseWriter, status int, data interface{}) {
 func writeErrorResponse(w http.ResponseWriter, appErr *apperrors.AppError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(appErr.HTTPStatusCode())
-	json.NewEncoder(w).Encode(appErr.ToResponse())
+	_ = json.NewEncoder(w).Encode(appErr.ToResponse())
 }

@@ -10,7 +10,6 @@ BUILD_TIME  := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS     := -ldflags="-w -s -X main.version=$(VERSION) -X main.buildTime=$(BUILD_TIME)"
 GOFLAGS     := -trimpath
 COVERAGE    := coverage.out
-MIGRATE_DIR := migrations
 DB_DSN      ?= postgres://cloudhive:cloudhive_secret@localhost:5432/cloudhive?sslmode=disable
 
 .PHONY: all build run test test-coverage lint fmt vet docker-build docker-up \
@@ -42,7 +41,7 @@ test-coverage: ## Run tests with coverage report
 
 # ── Code Quality ──────────────────────────────────────────────────────────────
 lint: ## Run golangci-lint
-	@which golangci-lint > /dev/null 2>&1 || (echo "Installing golangci-lint..." && go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
+	@which golangci-lint > /dev/null 2>&1 || (echo "Installing golangci-lint..." && go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0)
 	golangci-lint run ./...
 
 fmt: ## Format Go source files
@@ -65,15 +64,14 @@ docker-down: ## Stop and remove all containers
 
 # ── Migrations ────────────────────────────────────────────────────────────────
 migrate-up: ## Run database migrations
-	@which migrate > /dev/null 2>&1 || (echo "Installing golang-migrate..." && go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest)
-	migrate -path $(MIGRATE_DIR) -database "$(DB_DSN)" up
+	DATABASE_URL="$(DB_DSN)" $(GO) run ./cmd/migrate up
 
 migrate-down: ## Rollback the last migration
-	migrate -path $(MIGRATE_DIR) -database "$(DB_DSN)" down 1
+	DATABASE_URL="$(DB_DSN)" $(GO) run ./cmd/migrate down 1
 
 migrate-create: ## Create a new migration (usage: make migrate-create NAME=add_feature)
 	@test -n "$(NAME)" || (echo "ERROR: NAME is required. Usage: make migrate-create NAME=add_feature" && exit 1)
-	migrate create -ext sql -dir $(MIGRATE_DIR) -seq $(NAME)
+	$(GO) run ./cmd/migrate create "$(NAME)"
 
 # ── Code Generation ──────────────────────────────────────────────────────────
 generate: ## Generate swagger docs and mocks

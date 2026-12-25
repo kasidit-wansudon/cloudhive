@@ -137,7 +137,7 @@ func (s *TenantService) Create(ctx context.Context, in CreateTenantInput) (*reso
 	if err != nil {
 		return nil, errors.Wrap(errors.CodeInternal, "begin tx", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO tenants (id, slug, name, domain, plan, status, created_at, updated_at)

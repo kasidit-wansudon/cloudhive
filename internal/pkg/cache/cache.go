@@ -243,12 +243,12 @@ type DistributedLock struct {
 func (c *Cache) AcquireLock(ctx context.Context, key, value string, ttl time.Duration) (*DistributedLock, bool, error) {
 	lockKey := c.prefixed("lock:" + key)
 
-	ok, err := c.client.SetNX(ctx, lockKey, value, ttl).Result()
+	err := c.client.SetArgs(ctx, lockKey, value, redis.SetArgs{Mode: "NX", TTL: ttl}).Err()
+	if errors.Is(err, redis.Nil) { // the key exists
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("cache: acquire lock %q: %w", key, err)
-	}
-	if !ok {
-		return nil, false, nil
 	}
 
 	return &DistributedLock{

@@ -209,12 +209,12 @@ func renderPDF(inv *Invoice) ([]byte, error) {
 	var content bytes.Buffer
 	y := 750
 	writeLine := func(text string) {
-		content.WriteString(fmt.Sprintf("BT /F1 10 Tf 50 %d Td (%s) Tj ET\n", y, escapePDF(text)))
+		fmt.Fprintf(&content, "BT /F1 10 Tf 50 %d Td (%s) Tj ET\n", y, escapePDF(text))
 		y -= 14
 	}
 
 	writeHeader := func(text string) {
-		content.WriteString(fmt.Sprintf("BT /F1 16 Tf 50 %d Td (%s) Tj ET\n", y, escapePDF(text)))
+		fmt.Fprintf(&content, "BT /F1 16 Tf 50 %d Td (%s) Tj ET\n", y, escapePDF(text))
 		y -= 22
 	}
 
@@ -255,7 +255,7 @@ func renderPDF(inv *Invoice) ([]byte, error) {
 	buf.WriteString("/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n")
 
 	// Content stream (object 4).
-	buf.WriteString(fmt.Sprintf("4 0 obj\n<< /Length %d >>\nstream\n", streamLen))
+	fmt.Fprintf(&buf, "4 0 obj\n<< /Length %d >>\nstream\n", streamLen)
 	buf.WriteString(contentStr)
 	buf.WriteString("endstream\nendobj\n")
 
@@ -270,11 +270,11 @@ func renderPDF(inv *Invoice) ([]byte, error) {
 	buf.WriteString("0000000009 00000 n \n")
 	buf.WriteString("0000000058 00000 n \n")
 	buf.WriteString("0000000115 00000 n \n")
-	buf.WriteString(fmt.Sprintf("%010d 00000 n \n", 200))
-	buf.WriteString(fmt.Sprintf("%010d 00000 n \n", 300))
+	fmt.Fprintf(&buf, "%010d 00000 n \n", 200)
+	fmt.Fprintf(&buf, "%010d 00000 n \n", 300)
 
 	// Trailer.
-	buf.WriteString(fmt.Sprintf("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOffset))
+	fmt.Fprintf(&buf, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOffset)
 
 	return buf.Bytes(), nil
 }

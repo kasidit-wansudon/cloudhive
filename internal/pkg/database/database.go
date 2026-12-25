@@ -5,8 +5,8 @@ package database
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -205,7 +205,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string
 			continue
 		}
 
-		content, err := os.ReadFile(filepath.Join(migrationsDir, f))
+		content, err := fs.ReadFile(os.DirFS(migrationsDir), f)
 		if err != nil {
 			return fmt.Errorf("database: read migration %s: %w", f, err)
 		}

@@ -118,11 +118,18 @@ func TestUnregisterNotFound(t *testing.T) {
 	}
 }
 
+func mustRegister(t *testing.T, svc *WebhookService, tenantID, url, secret string, events []string) {
+	t.Helper()
+	if _, err := svc.Register(tenantID, url, secret, events); err != nil {
+		t.Fatalf("register %s: %v", url, err)
+	}
+}
+
 func TestListWebhooksFiltersByTenant(t *testing.T) {
 	svc := NewWebhookService()
-	svc.Register("t1", "https://a.com/hook", "s1", []string{"*"})
-	svc.Register("t1", "https://b.com/hook", "s2", []string{"*"})
-	svc.Register("t2", "https://c.com/hook", "s3", []string{"*"})
+	mustRegister(t, svc, "t1", "https://a.com/hook", "s1", []string{"*"})
+	mustRegister(t, svc, "t1", "https://b.com/hook", "s2", []string{"*"})
+	mustRegister(t, svc, "t2", "https://c.com/hook", "s3", []string{"*"})
 
 	t1List := svc.List("t1")
 	if len(t1List) != 2 {

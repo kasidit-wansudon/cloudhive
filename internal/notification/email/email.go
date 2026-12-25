@@ -103,7 +103,7 @@ func (es *EmailService) dial() (*smtp.Client, error) {
 
 	client, err := smtp.NewClient(conn, es.config.Host)
 	if err != nil {
-		conn.Close()
+		_ = conn.Close()
 		return nil, fmt.Errorf("email: smtp client: %w", err)
 	}
 
@@ -111,7 +111,7 @@ func (es *EmailService) dial() (*smtp.Client, error) {
 	if es.config.Username != "" {
 		auth := smtp.PlainAuth("", es.config.Username, es.config.Password, es.config.Host)
 		if err := client.Auth(auth); err != nil {
-			client.Quit()
+			_ = client.Quit()
 			return nil, fmt.Errorf("email: auth: %w", err)
 		}
 	}
@@ -203,7 +203,7 @@ func (es *EmailService) sendMessage(recipients []string, subject, textBody, html
 
 	msg := buildMessage(es.config.From, recipients, subject, textBody, htmlBody)
 	if _, err := wc.Write([]byte(msg)); err != nil {
-		wc.Close()
+		_ = wc.Close()
 		return fmt.Errorf("email: write body: %w", err)
 	}
 	return wc.Close()
@@ -215,25 +215,25 @@ func buildMessage(from string, to []string, subject, textBody, htmlBody string) 
 	var buf bytes.Buffer
 	boundary := "==CloudHiveBoundary=="
 
-	buf.WriteString(fmt.Sprintf("From: %s\r\n", from))
-	buf.WriteString(fmt.Sprintf("To: %s\r\n", strings.Join(to, ", ")))
-	buf.WriteString(fmt.Sprintf("Subject: %s\r\n", subject))
+	fmt.Fprintf(&buf, "From: %s\r\n", from)
+	fmt.Fprintf(&buf, "To: %s\r\n", strings.Join(to, ", "))
+	fmt.Fprintf(&buf, "Subject: %s\r\n", subject)
 	buf.WriteString("MIME-Version: 1.0\r\n")
 
 	if htmlBody != "" {
-		buf.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=%q\r\n", boundary))
+		fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%q\r\n", boundary)
 		buf.WriteString("\r\n")
 		// Text part.
-		buf.WriteString(fmt.Sprintf("--%s\r\n", boundary))
+		fmt.Fprintf(&buf, "--%s\r\n", boundary)
 		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
 		buf.WriteString(textBody)
 		buf.WriteString("\r\n")
 		// HTML part.
-		buf.WriteString(fmt.Sprintf("--%s\r\n", boundary))
+		fmt.Fprintf(&buf, "--%s\r\n", boundary)
 		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n\r\n")
 		buf.WriteString(htmlBody)
 		buf.WriteString("\r\n")
-		buf.WriteString(fmt.Sprintf("--%s--\r\n", boundary))
+		fmt.Fprintf(&buf, "--%s--\r\n", boundary)
 	} else {
 		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
 		buf.WriteString(textBody)

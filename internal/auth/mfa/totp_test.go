@@ -71,7 +71,7 @@ func TestValidateBackupCode_MarksAsUsed(t *testing.T) {
 
 	// The used code should not be in remaining
 	for _, c := range remaining {
-		if strings.ToUpper(c) == strings.ToUpper(target) {
+		if strings.EqualFold(c, target) {
 			t.Error("used code should not appear in remaining codes")
 		}
 	}

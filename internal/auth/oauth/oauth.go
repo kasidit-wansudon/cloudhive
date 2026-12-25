@@ -55,7 +55,7 @@ type GoogleProvider struct {
 
 const (
 	googleAuthURL     = "https://accounts.google.com/o/oauth2/v2/auth"
-	googleTokenURL    = "https://oauth2.googleapis.com/token"
+	googleTokenURL    = "https://oauth2.googleapis.com/token" // #nosec G101 -- public address, not a credential
 	googleUserInfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 )
 
@@ -138,7 +138,7 @@ type GitHubProvider struct {
 
 const (
 	githubAuthURL     = "https://github.com/login/oauth/authorize"
-	githubTokenURL    = "https://github.com/login/oauth/access_token"
+	githubTokenURL    = "https://github.com/login/oauth/access_token" // #nosec G101 -- public address, not a credential
 	githubUserInfoURL = "https://api.github.com/user"
 	githubEmailURL    = "https://api.github.com/user/emails"
 )

@@ -309,5 +309,5 @@ func hasPermission(permissions []string, required string) bool {
 func writeError(w http.ResponseWriter, appErr *apperrors.AppError) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(appErr.HTTPStatusCode())
-	json.NewEncoder(w).Encode(appErr.ToResponse())
+	_ = json.NewEncoder(w).Encode(appErr.ToResponse())
 }

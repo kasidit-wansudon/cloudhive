@@ -1,0 +1,6 @@
+version: "2"
+
+linters:
+  exclusions:
+    presets:
+      - std-error-handling # unchecked Close and the like

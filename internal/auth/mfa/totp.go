@@ -3,7 +3,7 @@ package mfa
 import (
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1"
+	"crypto/sha1" // #nosec G505 -- TOTP (RFC 6238) uses HMAC-SHA1; authenticator apps expect it
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
@@ -167,7 +167,7 @@ func (s *Service) buildOTPAuthURL(secret, account string) string {
 func generateTOTP(secret []byte, counter int64, digits int) string {
 	// Convert counter to big-endian 8-byte value.
 	buf := make([]byte, 8)
-	binary.BigEndian.PutUint64(buf, uint64(counter))
+	binary.BigEndian.PutUint64(buf, uint64(counter)) // #nosec G115 -- time step since 1970, never negative
 
 	// Compute HMAC-SHA1.
 	mac := hmac.New(sha1.New, secret)
