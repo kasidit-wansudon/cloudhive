@@ -2,53 +2,23 @@
 // cmd/api/v1_test.go checks the same rules on the Go server.
 
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
 import { createHmac, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { mayLink } from '../src/link.ts'
 import { addMonths } from '../src/months.ts'
 import { network } from '../src/network.ts'
-
-const PORT = Number(process.env.TEST_PORT ?? 8799)
-const BASE = `http://127.0.0.1:${PORT}`
-const root = join(import.meta.dirname, '..')
-const wrangler = join(root, 'node_modules/wrangler/bin/wrangler.js')
-const state = mkdtempSync(join(tmpdir(), 'cloudhive-test-'))
-const common = ['--config', 'test/wrangler.jsonc', '--persist-to', state]
-const env = { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' }
+import { startWorker } from './server.mjs'
 
 const google = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const googleKey = btoa(JSON.stringify({ ...google.publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }))
 
-let server
-let output = ''
-
-const d1 = (...args) => execFileSync(process.execPath, [wrangler, 'd1', ...args, '--local', ...common], { cwd: root, env, stdio: 'pipe' })
-
+let worker
+let BASE
 before(async () => {
-  d1('migrations', 'apply', 'DB')
-  server = spawn(process.execPath, [wrangler, 'dev', ...common, '--ip', '127.0.0.1', '--port', String(PORT), '--inspector-port', String(PORT + 1), '--var', `TEST_GOOGLE_KEY:${googleKey}`], { cwd: root, env })
-  server.stdout.on('data', (d) => (output += d))
-  server.stderr.on('data', (d) => (output += d))
-  for (let i = 0; i < 120; i++) {
-    if (server.exitCode !== null) break
-    if (await fetch(`${BASE}/health`).then((r) => r.ok, () => false)) return
-    await new Promise((r) => setTimeout(r, 250))
-  }
-  throw new Error(`wrangler dev did not start:\n${output}`)
+  worker = await startWorker({ config: 'test/wrangler.jsonc', port: Number(process.env.TEST_PORT ?? 8799), vars: { TEST_GOOGLE_KEY: googleKey } })
+  BASE = worker.url
 })
-
-after(async () => {
-  if (server && server.exitCode === null) {
-    const gone = new Promise((r) => server.once('exit', r))
-    server.kill('SIGTERM')
-    await gone
-  }
-  rmSync(state, { recursive: true, force: true })
-})
+after(() => worker?.stop())
 
 async function call(method, path, { token, tenant, body, slow } = {}) {
   const headers = { 'Content-Type': 'application/json' }
@@ -83,7 +53,7 @@ async function link(owner, email, role) {
 const accept = (user, token) => call('POST', '/invitations/accept', { token: user.token, body: { token } })
 const lookup = (token) => call('POST', '/invitations/lookup', { body: { token } })
 const invitations = async (owner) => (await call('GET', `/tenants/${owner.tenant}/invitations`, { token: owner.token })).body
-const sql = (command) => d1('execute', 'DB', '--command', command)
+const sql = (command) => worker.sql(command)
 
 /** An invitation as it was before the links: a membership of an account that nobody has registered. */
 function oldInvitation(owner, email, role) {
@@ -585,7 +555,7 @@ test('the admin area is for platform admins only', async () => {
   }
   expectError(await call('POST', `/tenants/${u.tenant}/suspend`, { token: u.token }), 403, 'FORBIDDEN')
 
-  d1('execute', 'DB', '--command', `UPDATE users SET is_platform_admin = 1 WHERE id = '${u.id}'`)
+  sql(`UPDATE users SET is_platform_admin = 1 WHERE id = '${u.id}'`)
   assert.equal((await call('GET', '/admin/stats', { token: u.token })).status, 200)
   assert.equal((await call('POST', `/tenants/${other.tenant}/suspend`, { token: u.token })).status, 204)
   assert.equal((await call('GET', `/tenants/${other.tenant}`, { token: u.token })).body.status, 'suspended')

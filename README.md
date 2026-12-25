@@ -40,10 +40,13 @@ With `REDIS_HOST=off` and `NATS_URL=off` the Go API runs on PostgreSQL alone. `m
 
 ```bash
 (cd worker && npm run typecheck && npm test)   # the live API, on a throwaway local database
+(cd worker && npm run test:browser)            # builds the site and uses it in a headless Chromium
 (cd frontend && npm run type-check)
 make test                                      # Go; the API tests are skipped without a database
 make lint
 ```
+
+`test:browser` needs a Chromium once: `cd worker && npx playwright install chromium`.
 
 With the database and Redis from Quick Start, the Go API tests run too (they create their own database and drop it):
 
@@ -52,7 +55,7 @@ DB_HOST=localhost DB_USER=cloudhive DB_PASSWORD=cloudhive_secret DB_NAME=cloudhi
   REDIS_URL=redis://localhost:6379/0 make test
 ```
 
-`npm test` and the Go API tests check the same rules: sign-in and token rotation, no access to other organizations, what each role may do, the last owner, seat limits, invitation links, suspended organizations, admin only for platform admins.
+`npm test` and the Go API tests check the same rules: sign-in and token rotation, no access to other organizations, what each role may do, the last owner, seat limits, wrong guesses, two-factor codes, the end of a plan, invitation links, suspended organizations, admin only for platform admins. The browser tests hold what the site does when the network fails, in two tabs, with an expired session, on unknown addresses and for screen readers (axe).
 
 ## Deployment
 
@@ -60,7 +63,7 @@ By hand. Pushing to `main` does not update the live site.
 
 ```bash
 cd worker
-npx wrangler d1 migrations apply cloudhive --remote   # only when worker/migrations changed
+npx wrangler d1 migrations apply cloudhive --remote   # first, when worker/migrations changed
 npm run deploy                                        # builds the frontend, then publishes
 ```
 
@@ -91,6 +94,9 @@ Other Go settings: `loadConfig` in `cmd/api/main.go`.
 - Platform admin is set only in the database. The command is in `worker/wrangler.jsonc`.
 - The Go programs do not load `.env`. `.env.example` says how to load it into the shell.
 - Signing in with Google, GitHub or Microsoft opens an existing account with the same address only when that account has proven its address (made by such a sign-in, or by an old invitation). An account made with a password keeps its password sign-in.
+- After ten wrong passwords for one address from one network, or ten wrong two-factor codes for one account, the next try has to wait until 15 minutes after the first (429 `TOO_MANY_ATTEMPTS`). A two-factor code and a recovery code work once each. There is no password reset, because no e-mail is sent.
+- A refresh token works once; used again later it ends the session. For 15 seconds it is accepted again, because the answer can get lost in a reload. Changing the password ends all other sessions at once.
+- A cancelled plan falls back to Free when its period is over, the others renew. There is no timer for it: it happens the next time somebody reads the plan (`settlePlans`).
 - The number of API calls on the billing page is always 0: nothing counts them. Of the plan limits only the number of members is enforced.
 - An invitation is a link (`/invite#<token>`) that owners and admins pass on themselves; no e-mail is sent. It is valid for 7 days and for one person: whoever uses it first joins, with any account. The address in it is only a note, because e-mail addresses are not verified. The token is shown once, the database holds its hash. A new link for the same address replaces the old one, and links made by somebody who is removed stop working.
 - Invitations from before the links (accounts with the status `invited`) are listed as "create a new link". Only a social sign-in with that address still accepts them directly, because there the provider has proven it.
