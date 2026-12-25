@@ -24,18 +24,17 @@ Install the following tools before proceeding. The versions listed are the minim
 
 | Tool | Version | Purpose |
 |-----------|---------|-------------------------------------------|
-| Go | 1.22+ | Building binaries locally and running tests |
+| Go | 1.26+ | Building binaries locally and running tests |
 | Docker | 24+ | Container image builds and local orchestration |
 | Kubernetes | 1.26+ | Production container orchestration |
 | Helm | 3.12+ | Templated Kubernetes deployments |
 | Terraform | 1.5+ | AWS infrastructure provisioning |
 | AWS CLI | 2.x | AWS authentication and EKS kubeconfig management |
-| golang-migrate | latest | Running database migrations outside of Docker |
 
 Verify your toolchain:
 
 ```bash
-go version          # go1.22 or later
+go version          # go1.26 or later
 docker --version    # Docker 24+
 kubectl version     # client v1.26+
 helm version        # v3.12+
@@ -49,7 +48,7 @@ For local development, the quickstart script handles dependency checks and servi
 ./scripts/setup.sh
 ```
 
-This script copies `.env.example` to `.env`, starts PostgreSQL, Redis, NATS, and Mailhog via Docker Compose, installs `golang-migrate` if missing, and runs all pending database migrations.
+This script copies `.env.example` to `.env`, starts PostgreSQL, Redis, NATS, and Mailhog via Docker Compose, and runs all pending database migrations.
 
 ---
 
@@ -57,7 +56,7 @@ This script copies `.env.example` to `.env`, starts PostgreSQL, Redis, NATS, and
 
 ### Image Architecture
 
-The project uses a multi-stage `Dockerfile` based on `golang:1.22-alpine` (build) and `alpine:3.19` (runtime). A single image produces three binaries:
+The project uses a multi-stage `Dockerfile` based on `golang:1.26-alpine` (build) and `alpine:3.23` (runtime). A single image produces three binaries:
 
 | Binary | Entry Point | Purpose |
 |---------------------|-------------|-------------------------------|
@@ -91,10 +90,10 @@ Version information is embedded at build time via `-ldflags`:
 docker run -p 8080:8080 --env-file .env cloudhive:latest
 
 # Background worker
-docker run --env-file .env cloudhive:latest cloudhive-worker
+docker run --env-file .env --entrypoint cloudhive-worker cloudhive:latest
 
 # Run migrations
-docker run --env-file .env cloudhive:latest cloudhive-migrate up
+docker run --env-file .env -w / --entrypoint cloudhive-migrate cloudhive:latest up
 ```
 
 ### Local Development with Docker Compose
@@ -106,6 +105,7 @@ The `docker-compose.yml` at the project root defines the full local stack. It is
 | Service | Image | Ports | Purpose |
 |---------|-------|-------|---------|
 | `api` | Built from Dockerfile | 8080 | API server |
+| `migrate` | Built from Dockerfile | -- | Creates the tables, then ends |
 | `worker` | Built from Dockerfile | -- | Background worker |
 | `postgres` | `postgres:15-alpine` | 5432 | Primary database |
 | `redis` | `redis:7-alpine` | 6379 | Cache and rate limiting |
@@ -130,7 +130,7 @@ make docker-down
 # Equivalent to: docker compose down -v --remove-orphans
 ```
 
-The API and worker containers wait for PostgreSQL and Redis health checks to pass before starting. PostgreSQL is initialized with `scripts/init-db.sql` mounted into the container's init directory.
+The `migrate` container waits for PostgreSQL, creates the tables and ends. The API starts after it, once Redis is healthy too.
 
 After the stack is running:
 
@@ -406,7 +406,7 @@ Triggered on every push and pull request to `main`. Four jobs run in parallel wh
 | **Build** | Builds the Docker image via Buildx with GitHub Actions layer cache. Does not push. | Lint, Test |
 | **Security** | Runs `gosec` (static analysis) and `govulncheck` (known CVE detection) | -- |
 
-The CI pipeline uses Go 1.22. Test service containers are configured with health checks so tests do not start until PostgreSQL and Redis are fully ready.
+The CI pipeline uses the Go version named in `go.mod`. Test service containers are configured with health checks so tests do not start until PostgreSQL and Redis are fully ready.
 
 ### Deploy Pipeline (`deploy.yml`)
 
@@ -439,91 +439,30 @@ Create `staging` and `production` environments in your repository settings. Add 
 
 ## 6. Environment Configuration
 
-All configuration is read from environment variables. The `.env.example` file at the project root documents every variable with sensible development defaults.
+All configuration is read from environment variables. `.env.example` lists the ones for local work.
 
 ### Variable Reference
 
-#### Application
-
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `APP_ENV` | `development` | Runtime environment (`development`, `staging`, `production`) |
-| `APP_PORT` | `8080` | HTTP listen port |
-| `LOG_LEVEL` | `debug` | Log verbosity (`debug`, `info`, `warn`, `error`) |
+| `ENV` | `development` | Outside `development`, paid plans are refused unless `BILLING_PROVIDER` says otherwise |
+| `HOST`, `PORT` | `0.0.0.0`, `8080` | Address the API listens on |
+| `LOG_LEVEL`, `LOG_FORMAT` | `info`, `json` | `debug`, `info`, `warn`, `error`; `json` or `console` |
+| `DATABASE_URL` | local PostgreSQL | Connection string for the API and `cmd/migrate` |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | `localhost`, `6379`, --, `0` | `REDIS_HOST=off` runs without Redis |
+| `NATS_URL` | `nats://localhost:4222` | API and job runner; `off` runs the API without NATS |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | public example values | Signing keys. Always set both to long random values on a server |
+| `CORS_ORIGINS` | `*` | Allowed origins, separated by commas |
+| `BILLING_PROVIDER` | `local` in development | `local` activates paid plans without a charge |
+| `SHUTDOWN_TIMEOUT_SECONDS` | `15` | Time for open requests at shutdown |
+| `STORAGE_PROVIDER`, `STORAGE_ROOT` | `local`, `/tmp/cloudhive-storage` | File storage; nothing uploads files yet |
+| `WORKER_CONCURRENCY`, `WORKER_HEALTH_ADDR` | `10`, `:8081` | Job runner (`cmd/worker`) |
 
-#### Database (PostgreSQL)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DB_HOST` | `localhost` | PostgreSQL hostname |
-| `DB_PORT` | `5432` | PostgreSQL port |
-| `DB_USER` | `cloudhive` | Database user |
-| `DB_PASSWORD` | `cloudhive_secret` | Database password |
-| `DB_NAME` | `cloudhive` | Database name |
-| `DB_SSL_MODE` | `disable` | TLS mode (`disable`, `require`, `verify-full`) |
-| `DB_MAX_OPEN_CONNS` | `25` | Maximum open connections (Kubernetes ConfigMap) |
-| `DB_MAX_IDLE_CONNS` | `10` | Maximum idle connections (Kubernetes ConfigMap) |
-| `DB_CONN_MAX_LIFETIME` | `5m` | Connection max lifetime (Kubernetes ConfigMap) |
-
-#### Redis
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL |
-
-#### NATS
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `NATS_URL` | `nats://localhost:4222` | NATS server URL |
-
-#### Authentication
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `JWT_SECRET` | -- | HMAC signing key (min 32 bytes for production) |
-| `JWT_ACCESS_TOKEN_TTL` | `15m` | Access token lifetime |
-| `JWT_REFRESH_TOKEN_TTL` | `7d` | Refresh token lifetime |
-
-#### OAuth Providers
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OAUTH_GOOGLE_CLIENT_ID` | -- | Google OAuth client ID |
-| `OAUTH_GOOGLE_CLIENT_SECRET` | -- | Google OAuth client secret |
-| `OAUTH_GITHUB_CLIENT_ID` | -- | GitHub OAuth client ID |
-| `OAUTH_GITHUB_CLIENT_SECRET` | -- | GitHub OAuth client secret |
-
-#### Billing (Stripe)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `STRIPE_KEY` | -- | Stripe API key (`sk_live_` for production) |
-| `STRIPE_WEBHOOK_SECRET` | -- | Stripe webhook signing secret |
-
-#### Email (SMTP)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `SMTP_HOST` | `localhost` | SMTP server hostname |
-| `SMTP_PORT` | `1025` | SMTP server port |
-| `SMTP_USERNAME` | -- | SMTP auth username |
-| `SMTP_PASSWORD` | -- | SMTP auth password |
-| `SMTP_FROM` | `noreply@cloudhive.local` | Sender email address |
-| `SMTP_TLS` | `false` | Enable STARTTLS |
-
-#### Object Storage (S3)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `S3_BUCKET` | `cloudhive-storage-dev` | S3 bucket name |
-| `S3_REGION` | `us-east-1` | AWS region |
-| `S3_ACCESS_KEY` | -- | AWS access key (or MinIO key for local) |
-| `S3_SECRET_KEY` | -- | AWS secret key |
-| `S3_ENDPOINT` | -- | Custom S3 endpoint (for MinIO or LocalStack) |
-| `S3_FORCE_PATH_STYLE` | `false` | Use path-style addressing (required for MinIO) |
+The Go API has no settings for social sign-in, Stripe or e-mail: those parts are not connected.
 
 ### Kubernetes Configuration
+
+> `deploy/k8s` and `deploy/k8s/helm` were never run and still set older variable names (`APP_PORT`, `DB_HOST`, `REDIS_URL`, `JWT_SECRET`). Rename them to the ones above before using them.
 
 In Kubernetes, non-secret values are stored in a ConfigMap (`deploy/k8s/configmap.yaml`) and secrets in a Kubernetes Secret (`cloudhive-secrets`). The deployment references both via `envFrom`:
 
@@ -577,14 +516,13 @@ The binary reads `DATABASE_URL` from the environment. It defaults to `postgres:/
 **Using the Docker image:**
 
 ```bash
-docker run --env-file .env cloudhive:latest cloudhive-migrate up
-docker run --env-file .env cloudhive:latest cloudhive-migrate status
+docker run --env-file .env -w / --entrypoint cloudhive-migrate cloudhive:latest up
+docker run --env-file .env -w / --entrypoint cloudhive-migrate cloudhive:latest status
 ```
 
 **Using Make targets** (development):
 
 ```bash
-# Requires golang-migrate CLI (installed automatically if missing)
 make migrate-up
 make migrate-down
 
@@ -609,13 +547,7 @@ migrations/20260312120000_add_api_keys.sql       # Up migration
 migrations/20260312120000_add_api_keys.down.sql   # Down (rollback) migration
 ```
 
-Using golang-migrate (alternative):
-
-```bash
-make migrate-create NAME=add_api_keys
-# Creates: migrations/000002_add_api_keys.up.sql
-# Creates: migrations/000002_add_api_keys.down.sql
-```
+`make migrate-create NAME=add_api_keys` does the same.
 
 ### Migration Schema
 

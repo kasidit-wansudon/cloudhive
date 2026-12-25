@@ -10,13 +10,12 @@ Ensure the following tools are installed:
 
 | Tool              | Version   | Purpose                               |
 |-------------------|-----------|---------------------------------------|
-| Go                | 1.22+     | Backend compilation and testing       |
+| Go                | 1.26+     | Backend compilation and testing       |
 | Docker            | 24+       | Container runtime                     |
 | Docker Compose    | 2.20+     | Multi-container orchestration         |
-| Node.js           | 20+       | Frontend build toolchain              |
+| Node.js           | 22+       | Frontend build toolchain              |
 | npm               | 10+       | Frontend package management           |
-| golang-migrate    | 4.x       | Database migration runner             |
-| golangci-lint     | 1.56+     | Go linter (installed automatically)   |
+| golangci-lint     | 2.16+     | Go linter (installed automatically)   |
 
 Optional but recommended:
 
@@ -33,6 +32,7 @@ cd cloudhive
 
 # Copy the example environment file
 cp .env.example .env
+set -a && . ./.env && set +a   # the Go programs read the environment, not the file
 ```
 
 The default values in `.env.example` are configured to work with Docker Compose. Review and update secrets before deploying to any shared environment.
@@ -44,7 +44,7 @@ The default values in `.env.example` are configured to work with Docker Compose.
 Docker Compose starts PostgreSQL, Redis, NATS, and Mailhog:
 
 ```bash
-docker compose up -d
+docker compose up -d postgres redis nats mailhog
 ```
 
 Verify all services are healthy:
@@ -68,14 +68,8 @@ You should see all containers running with healthy status. Service ports:
 
 ## 3. Run Database Migrations
 
-Install `golang-migrate` if not already available, then run migrations:
-
 ```bash
-# Install golang-migrate (if needed)
-go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-
-# Run migrations (or use the Makefile target)
-make migrate-up
+make migrate-up     # go run ./cmd/migrate up
 ```
 
 To create a new migration:
@@ -124,7 +118,7 @@ npm install
 npm run dev
 ```
 
-The Vite dev server starts at `http://localhost:5173` with hot module replacement. It proxies API requests to `http://localhost:8080`.
+The Vite dev server starts at `http://localhost:3000` with hot module replacement. It proxies API requests to `http://localhost:8080`.
 
 ---
 
@@ -156,7 +150,14 @@ make lint
 make fmt
 ```
 
-Tests require PostgreSQL and Redis to be running. The CI pipeline uses service containers for these dependencies.
+The API tests need PostgreSQL and the lock test needs Redis; without the variables below they are skipped. The CI pipeline sets them for its service containers.
+
+```bash
+DB_HOST=localhost DB_USER=cloudhive DB_PASSWORD=cloudhive_secret DB_NAME=cloudhive \
+  REDIS_URL=redis://localhost:6379/0 make test
+```
+
+The API tests create a database of their own and drop it at the end.
 
 ---
 
@@ -171,7 +172,7 @@ docker compose ps postgres
 docker compose logs postgres
 ```
 
-Verify the connection string in `.env` matches your Docker Compose configuration. The default DSN is:
+Verify that `DATABASE_URL` in `.env` matches your Docker Compose configuration. The default DSN is:
 
 ```
 postgres://cloudhive:cloudhive_secret@localhost:5432/cloudhive?sslmode=disable
@@ -179,12 +180,9 @@ postgres://cloudhive:cloudhive_secret@localhost:5432/cloudhive?sslmode=disable
 
 ### Migration errors
 
-If migrations fail with "dirty database" errors:
+Each file runs in a transaction, so a failed migration leaves nothing behind: fix the file and run `make migrate-up` again. `go run ./cmd/migrate status` shows what is applied.
 
-```bash
-# Force the migration version (replace N with the last successful version)
-migrate -path migrations -database "$DB_DSN" force N
-```
+If the error is `column "applied_at" does not exist`, the database was made with the `golang-migrate` tool this project used before. Start with a new local database.
 
 ### NATS connection errors
 

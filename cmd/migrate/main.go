@@ -14,6 +14,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -33,6 +34,15 @@ func main() {
 	if len(os.Args) < 2 {
 		printUsage()
 		os.Exit(1)
+	}
+
+	// Only writes files, so it needs no database.
+	if os.Args[1] == "create" {
+		if len(os.Args) < 3 {
+			fatalf("usage: migrate create <name>")
+		}
+		runCreate(os.Args[2])
+		return
 	}
 
 	dbURL := envStr("DATABASE_URL", "postgres://cloudhive:cloudhive@localhost:5432/cloudhive?sslmode=disable")
@@ -64,11 +74,6 @@ func main() {
 		runDown(ctx, pool, n)
 	case "status":
 		runStatus(ctx, pool)
-	case "create":
-		if len(os.Args) < 3 {
-			fatalf("usage: migrate create <name>")
-		}
-		runCreate(os.Args[2])
 	case "tenant":
 		if len(os.Args) < 3 {
 			fatalf("usage: migrate tenant <up|status> [slug]")
@@ -145,7 +150,7 @@ func runUp(ctx context.Context, pool *pgxpool.Pool) {
 		if _, ok := applied[f]; ok {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(globalMigrationsDir, f))
+		content, err := fs.ReadFile(os.DirFS(globalMigrationsDir), f)
 		if err != nil {
 			fatalf("read migration %s: %v", f, err)
 		}
@@ -196,9 +201,8 @@ func runDown(ctx context.Context, pool *pgxpool.Pool, n int) {
 		v := versions[i]
 		// Look for a corresponding .down.sql file.
 		downFile := strings.TrimSuffix(strings.TrimSuffix(v, ".sql"), ".up") + ".down.sql"
-		downPath := filepath.Join(globalMigrationsDir, downFile)
 
-		if content, err := os.ReadFile(downPath); err == nil {
+		if content, err := fs.ReadFile(os.DirFS(globalMigrationsDir), downFile); err == nil {
 			if _, err := pool.Exec(ctx, string(content)); err != nil {
 				fatalf("execute down migration %s: %v", downFile, err)
 			}
@@ -243,26 +247,30 @@ func runCreate(name string) {
 
 	ts := time.Now().UTC().Format("20060102150405")
 	filename := fmt.Sprintf("%s_%s.sql", ts, safe)
-	path := filepath.Join(globalMigrationsDir, filename)
 
-	if err := os.MkdirAll(globalMigrationsDir, 0o755); err != nil {
+	if err := os.MkdirAll(globalMigrationsDir, 0o750); err != nil {
 		fatalf("create migrations dir: %v", err)
 	}
+	dir, err := os.OpenRoot(globalMigrationsDir)
+	if err != nil {
+		fatalf("open migrations dir: %v", err)
+	}
+	defer dir.Close()
 
 	content := fmt.Sprintf("-- Migration: %s\n-- Created: %s\n\n", name, time.Now().UTC().Format(time.RFC3339))
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := dir.WriteFile(filename, []byte(content), 0o600); err != nil {
 		fatalf("create migration file: %v", err)
 	}
 
 	// Also create the down file.
-	downPath := filepath.Join(globalMigrationsDir, fmt.Sprintf("%s_%s.down.sql", ts, safe))
+	downFilename := fmt.Sprintf("%s_%s.down.sql", ts, safe)
 	downContent := fmt.Sprintf("-- Rollback: %s\n-- Created: %s\n\n", name, time.Now().UTC().Format(time.RFC3339))
-	if err := os.WriteFile(downPath, []byte(downContent), 0o644); err != nil {
+	if err := dir.WriteFile(downFilename, []byte(downContent), 0o600); err != nil {
 		fatalf("create down migration file: %v", err)
 	}
 
-	fmt.Printf("created: %s\n", path)
-	fmt.Printf("created: %s\n", downPath)
+	fmt.Printf("created: %s\n", filepath.Join(globalMigrationsDir, filename))
+	fmt.Printf("created: %s\n", filepath.Join(globalMigrationsDir, downFilename))
 }
 
 func runTenant(ctx context.Context, pool *pgxpool.Pool, args []string) {
@@ -288,7 +296,7 @@ func runTenant(ctx context.Context, pool *pgxpool.Pool, args []string) {
 		}
 
 		for _, f := range files {
-			content, err := os.ReadFile(filepath.Join(tenantMigrationsDir, f))
+			content, err := fs.ReadFile(os.DirFS(tenantMigrationsDir), f)
 			if err != nil {
 				fatalf("read tenant migration %s: %v", f, err)
 			}

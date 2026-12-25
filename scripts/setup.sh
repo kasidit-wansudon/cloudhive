@@ -33,7 +33,7 @@ fi
 if [ ! -f .env ]; then
   info "Creating .env from .env.example..."
   cp .env.example .env
-  info "  Edit .env with your local configuration"
+  info "  Load it before make run: set -a && . ./.env && set +a"
 else
   info ".env already exists, skipping"
 fi
@@ -50,13 +50,7 @@ info "  PostgreSQL is ready"
 
 # ── Run database migrations ───────────────────────────────────────────────────
 info "Running database migrations..."
-if command -v migrate >/dev/null 2>&1; then
-  migrate -path migrations -database "postgres://cloudhive:cloudhive_secret@localhost:5432/cloudhive?sslmode=disable" up
-else
-  warn "golang-migrate not found, installing..."
-  go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-  migrate -path migrations -database "postgres://cloudhive:cloudhive_secret@localhost:5432/cloudhive?sslmode=disable" up
-fi
+make migrate-up
 
 # ── Done ──────────────────────────────────────────────────────────────────────
 echo ""
