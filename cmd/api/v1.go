@@ -10,11 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -22,6 +24,7 @@ import (
 
 	authjwt "github.com/kasidit-wansudon/cloudhive/internal/auth/jwt"
 	authmfa "github.com/kasidit-wansudon/cloudhive/internal/auth/mfa"
+	"github.com/kasidit-wansudon/cloudhive/internal/pkg/database"
 	"github.com/kasidit-wansudon/cloudhive/internal/pkg/logger"
 )
 
@@ -35,7 +38,8 @@ type v1API struct {
 }
 
 // Platform admins are granted only directly in the database (emails are not verified):
-//   UPDATE users SET is_platform_admin = TRUE WHERE email = '...';
+//
+//	UPDATE users SET is_platform_admin = TRUE WHERE email = '...';
 func newV1API(db *pgxpool.Pool, jwt *authjwt.Service, mfa *authmfa.Service, log *logger.Logger, localBilling bool) *v1API {
 	return &v1API{db: db, jwt: jwt, mfa: mfa, log: log, localBilling: localBilling}
 }
@@ -134,11 +138,12 @@ func (a *v1API) authed(h authedHandler) http.HandlerFunc {
 			p.TokenExpiry = claims.ExpiresAt.Time
 		}
 		var status string
+		var version int
 		err = a.db.QueryRow(r.Context(),
-			`SELECT email, status, is_platform_admin FROM users WHERE id = $1`, claims.UserID,
-		).Scan(&p.Email, &status, &p.IsPlatformAdmin)
-		if err != nil || status != "active" {
-			writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "account is not active")
+			`SELECT email, status, is_platform_admin, token_version FROM users WHERE id = $1`, claims.UserID,
+		).Scan(&p.Email, &status, &p.IsPlatformAdmin, &version)
+		if err != nil || status != "active" || version != claims.Version {
+			writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "session is no longer valid")
 			return
 		}
 
@@ -193,8 +198,12 @@ type tokensJSON struct {
 }
 
 // issueTokens creates a JWT pair and records the refresh token (hashed) so it can be revoked.
-func (a *v1API) issueTokens(ctx context.Context, r *http.Request, userID, tenantID, role, familyID string) (*tokensJSON, error) {
-	pair, err := a.jwt.GenerateTokenPair(userID, tenantID, role, nil)
+func (a *v1API) issueTokens(ctx context.Context, db database.Querier, r *http.Request, userID, tenantID, role, familyID string) (*tokensJSON, error) {
+	var version int
+	if err := db.QueryRow(ctx, `SELECT token_version FROM users WHERE id = $1`, userID).Scan(&version); err != nil {
+		return nil, err
+	}
+	pair, err := a.jwt.GenerateVersionedPair(userID, tenantID, role, nil, version)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +215,7 @@ func (a *v1API) issueTokens(ctx context.Context, r *http.Request, userID, tenant
 	if familyID != "" {
 		family = familyID
 	}
-	_, err = a.db.Exec(ctx,
+	_, err = db.Exec(ctx,
 		`INSERT INTO refresh_tokens (user_id, token_hash, family_id, user_agent, ip_address, expires_at)
 		 VALUES ($1, $2, COALESCE($3::uuid, uuid_generate_v4()), $4, $5, $6)`,
 		userID, hashToken(pair.RefreshToken), family, r.UserAgent(), clientIP(r), refreshClaims.ExpiresAt.Time)
@@ -296,6 +305,7 @@ func (a *v1API) audit(ctx context.Context, r *http.Request, tenantID, userID, ac
 
 func writeJSONv1(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -365,6 +375,19 @@ func clientIP(r *http.Request) any {
 	return host
 }
 
+const maxName = 100 // characters in the name of a person or an organization
+
+// nameProblem says what is wrong with a name, or nil.
+func nameProblem(name, what string) []string {
+	if name == "" {
+		return []string{what + " is required"}
+	}
+	if utf8.RuneCountInString(name) > maxName {
+		return []string{fmt.Sprintf("%s must be at most %d characters", what, maxName)}
+	}
+	return nil
+}
+
 func splitName(name string) (first, last string) {
 	name = strings.TrimSpace(name)
 	if i := strings.LastIndex(name, " "); i > 0 {
@@ -376,9 +399,7 @@ func splitName(name string) (first, last string) {
 func pageParams(r *http.Request) (page, size int) {
 	page, _ = strconv.Atoi(r.URL.Query().Get("page"))
 	size, _ = strconv.Atoi(r.URL.Query().Get("pageSize"))
-	if page < 1 {
-		page = 1
-	}
+	page = min(max(page, 1), 1_000_000)
 	if size < 1 || size > 100 {
 		size = 20
 	}

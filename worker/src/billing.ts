@@ -1,5 +1,6 @@
 import { body, fail, json, now, pageParams, paginated, str, validation } from './lib'
 import { type Ctx, auditStmt, db, refuseSuspended } from './core'
+import { addMonths } from './months'
 
 export interface Plan {
   id: string
@@ -45,6 +46,40 @@ interface SubRow {
 export const isYearly = (start: string | null, end: string | null): boolean =>
   !!start && !!end && Date.parse(end) - Date.parse(start) > YEARLY_MS
 
+/**
+ * Brings plans up to date before they are read; there is no payment provider that would do it.
+ * Canceled plans whose period is over fall back to Free, everywhere. The other plans of the given
+ * organization renew: their period moves on, counted from the day the plan was chosen.
+ */
+export async function settlePlans(c: Ctx, tenantId?: string): Promise<void> {
+  const ts = now()
+  const over = `${LIVE} AND current_period_end <= ?1`
+  const due = await db(c)
+    .prepare(
+      `SELECT id, current_period_start, current_period_end, cancel_at_period_end, created_at FROM subscriptions
+       WHERE ${over} AND (cancel_at_period_end = 1 OR tenant_id = ?2)`,
+    )
+    .bind(ts, tenantId ?? '')
+    .all<SubRow & { created_at: string }>()
+  if (!due.results.length) return
+
+  const ended = `${over} AND cancel_at_period_end = 1`
+  const renewed = due.results.filter((s) => !s.cancel_at_period_end).map((s) => {
+    const first = new Date(s.created_at)
+    const step = isYearly(s.current_period_start, s.current_period_end) ? 12 : 1
+    let n = step
+    while (addMonths(first, n).toISOString() <= ts) n += step
+    return db(c)
+      .prepare(`UPDATE subscriptions SET current_period_start = ?, current_period_end = ? WHERE id = ? AND ${LIVE} AND cancel_at_period_end = 0`)
+      .bind(addMonths(first, n - step).toISOString(), addMonths(first, n).toISOString(), s.id)
+  })
+  await db(c).batch([
+    db(c).prepare(`UPDATE tenants SET plan = 'free', updated_at = ?1 WHERE id IN (SELECT tenant_id FROM subscriptions WHERE ${ended})`).bind(ts),
+    db(c).prepare(`UPDATE subscriptions SET status = 'canceled', canceled_at = current_period_end WHERE ${ended}`).bind(ts),
+    ...renewed,
+  ])
+}
+
 export async function currentSubscription(c: Ctx, tenantId: string) {
   const s = await db(c)
     .prepare(`SELECT id, plan, status, current_period_start, current_period_end, cancel_at_period_end
@@ -65,14 +100,15 @@ export async function currentSubscription(c: Ctx, tenantId: string) {
 }
 
 /** The caller's current tenant, which must not be suspended. */
-export function requireTenant(c: Ctx): string {
+export async function requireTenant(c: Ctx): Promise<string> {
   if (!c.p.tenantId) fail(400, 'NO_TENANT', 'you do not belong to an organization')
   refuseSuspended(c, c.p.tenantSuspended)
+  await settlePlans(c, c.p.tenantId)
   return c.p.tenantId
 }
 
-function requireBillingManager(c: Ctx): string {
-  const t = requireTenant(c)
+async function requireBillingManager(c: Ctx): Promise<string> {
+  const t = await requireTenant(c)
   if (c.p.tenantRole !== 'owner' && c.p.tenantRole !== 'admin' && !c.p.isPlatformAdmin) {
     fail(403, 'FORBIDDEN', 'only owners and admins can manage billing')
   }
@@ -82,11 +118,11 @@ function requireBillingManager(c: Ctx): string {
 export const listPlans = () => json(PLANS)
 
 export async function getSubscription(c: Ctx) {
-  return json(await currentSubscription(c, requireTenant(c)))
+  return json(await currentSubscription(c, await requireTenant(c)))
 }
 
 export async function subscribe(c: Ctx) {
-  const tenantId = requireBillingManager(c)
+  const tenantId = await requireBillingManager(c)
   const b = await body<Record<string, unknown>>(c.req)
   const plan = findPlan(str(b.planId))
   if (!plan) validation({ planId: ['unknown plan'] })
@@ -99,9 +135,7 @@ export async function subscribe(c: Ctx) {
     db(c).prepare(`UPDATE subscriptions SET status = 'canceled', canceled_at = ? WHERE tenant_id = ? AND ${LIVE}`).bind(ts, tenantId),
   ]
   if (plan!.monthlyPrice > 0) {
-    const end = new Date()
-    if (cycle === 'yearly') end.setUTCFullYear(end.getUTCFullYear() + 1)
-    else end.setUTCMonth(end.getUTCMonth() + 1)
+    const end = addMonths(new Date(ts), cycle === 'yearly' ? 12 : 1)
     stmts.push(
       db(c)
         .prepare(`INSERT INTO subscriptions (id, tenant_id, plan, status, current_period_start, current_period_end, created_at)
@@ -118,7 +152,7 @@ export async function subscribe(c: Ctx) {
 }
 
 async function setCancel(c: Ctx, cancel: boolean) {
-  const tenantId = requireBillingManager(c)
+  const tenantId = await requireBillingManager(c)
   const [r] = await db(c).batch([
     db(c).prepare(`UPDATE subscriptions SET cancel_at_period_end = ? WHERE tenant_id = ? AND ${LIVE}`).bind(cancel ? 1 : 0, tenantId),
   ])
@@ -131,7 +165,7 @@ export const cancelSubscription = (c: Ctx) => setCancel(c, true)
 export const resumeSubscription = (c: Ctx) => setCancel(c, false)
 
 export async function listInvoices(c: Ctx) {
-  const tenantId = requireTenant(c)
+  const tenantId = await requireTenant(c)
   const { page, size } = pageParams(c.url)
   const [count, rows] = await db(c).batch<Record<string, unknown>>([
     db(c).prepare('SELECT COUNT(*) AS n FROM invoices WHERE tenant_id = ?').bind(tenantId),
@@ -164,7 +198,7 @@ const usageItem = (metric: string, unit: string, current: number, limit: number)
 })
 
 export async function getUsage(c: Ctx) {
-  const tenantId = requireTenant(c)
+  const tenantId = await requireTenant(c)
   const monthStart = new Date()
   monthStart.setUTCDate(1)
   monthStart.setUTCHours(0, 0, 0, 0)

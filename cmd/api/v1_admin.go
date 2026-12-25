@@ -144,7 +144,7 @@ func activityText(action, resourceID string, newValues map[string]any) string {
 }
 
 func (a *v1API) tenantDashboard(w http.ResponseWriter, r *http.Request, p *principal) {
-	if !requireTenant(w, p) {
+	if !a.requireTenant(w, r, p) {
 		return
 	}
 	ctx := r.Context()
@@ -209,6 +209,10 @@ func (a *v1API) adminStats(w http.ResponseWriter, r *http.Request, p *principal)
 		return
 	}
 	ctx := r.Context()
+	if err := a.settlePlans(ctx, ""); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	monthAgo := time.Now().AddDate(0, 0, -30)
 
 	var users, usersBefore, active30, tenantsActive, tenantsTotal, tenantsBefore int64

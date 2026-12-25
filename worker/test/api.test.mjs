@@ -3,12 +3,14 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHmac, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { mayLink } from '../src/link.ts'
+import { addMonths } from '../src/months.ts'
+import { network } from '../src/network.ts'
 
 const PORT = Number(process.env.TEST_PORT ?? 8799)
 const BASE = `http://127.0.0.1:${PORT}`
@@ -18,6 +20,9 @@ const state = mkdtempSync(join(tmpdir(), 'cloudhive-test-'))
 const common = ['--config', 'test/wrangler.jsonc', '--persist-to', state]
 const env = { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' }
 
+const google = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const googleKey = btoa(JSON.stringify({ ...google.publicKey.export({ format: 'jwk' }), kid: 'test', alg: 'RS256', use: 'sig' }))
+
 let server
 let output = ''
 
@@ -25,7 +30,7 @@ const d1 = (...args) => execFileSync(process.execPath, [wrangler, 'd1', ...args,
 
 before(async () => {
   d1('migrations', 'apply', 'DB')
-  server = spawn(process.execPath, [wrangler, 'dev', ...common, '--ip', '127.0.0.1', '--port', String(PORT), '--inspector-port', String(PORT + 1)], { cwd: root, env })
+  server = spawn(process.execPath, [wrangler, 'dev', ...common, '--ip', '127.0.0.1', '--port', String(PORT), '--inspector-port', String(PORT + 1), '--var', `TEST_GOOGLE_KEY:${googleKey}`], { cwd: root, env })
   server.stdout.on('data', (d) => (output += d))
   server.stderr.on('data', (d) => (output += d))
   for (let i = 0; i < 120; i++) {
@@ -45,10 +50,11 @@ after(async () => {
   rmSync(state, { recursive: true, force: true })
 })
 
-async function call(method, path, { token, tenant, body } = {}) {
+async function call(method, path, { token, tenant, body, slow } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   if (tenant) headers['X-Tenant-ID'] = tenant
+  if (slow) headers['X-Test-Slow'] = '1'
   const r = await fetch(`${BASE}/api/v1${path}`, { method, headers, body: body && JSON.stringify(body) })
   const text = await r.text()
   return { status: r.status, body: text ? JSON.parse(text) : null }
@@ -116,12 +122,118 @@ test('routes need a valid token', async () => {
   expectError(await call('GET', '/auth/me', { token: u.refresh }), 401, 'UNAUTHORIZED')
 })
 
-test('a refresh token works once; using it again ends the session', async () => {
+const refresh = (refreshToken, slow) => call('POST', '/auth/refresh', { body: { refreshToken }, slow })
+
+test('a refresh token works once; using it again later ends the session', async () => {
   const u = await register()
-  const first = await call('POST', '/auth/refresh', { body: { refreshToken: u.refresh } })
+  const first = await refresh(u.refresh)
   assert.equal(first.status, 200)
-  expectError(await call('POST', '/auth/refresh', { body: { refreshToken: u.refresh } }), 401, 'UNAUTHORIZED')
-  expectError(await call('POST', '/auth/refresh', { body: { refreshToken: first.body.refreshToken } }), 401, 'UNAUTHORIZED')
+  sql(`UPDATE refresh_tokens SET revoked_at = '${new Date(Date.now() - 20_000).toISOString()}' WHERE user_id = '${u.id}' AND revoked = 1`)
+  expectError(await refresh(u.refresh), 401, 'UNAUTHORIZED')
+  expectError(await refresh(first.body.refreshToken), 401, 'UNAUTHORIZED')
+})
+
+test('a refresh whose answer got lost can be repeated at once, but not after signing out', async () => {
+  const u = await register()
+  // Also when the second request arrives while the first is still at work.
+  const answers = await Promise.all([1, 2, 3].map(() => refresh(u.refresh, true)))
+  assert.deepEqual(answers.map((r) => r.status), [200, 200, 200])
+  for (const { body } of answers) assert.equal((await refresh(body.refreshToken)).status, 200)
+  assert.equal((await call('POST', '/auth/logout', { token: answers[0].body.accessToken })).status, 204)
+  expectError(await refresh(u.refresh), 401, 'UNAUTHORIZED')
+  expectError(await refresh(answers[1].body.refreshToken), 401, 'UNAUTHORIZED')
+})
+
+const login = (u, mfaCode, password = PASSWORD) => call('POST', '/auth/login', { body: { email: u.email, password, mfaCode } })
+const forgetAttempts = () => sql(`UPDATE attempts SET expires_at = '2020-01-01T00:00:00.000Z'`)
+
+test('after ten wrong passwords the right one has to wait, for this address only', async () => {
+  const u = await register()
+  for (let i = 0; i < 4; i++) expectError(await login(u, undefined, 'wrong password'), 401, 'INVALID_CREDENTIALS')
+  assert.equal((await login(u)).status, 200, 'a right password starts the count again')
+  const answers = await Promise.all(Array.from({ length: 14 }, () => login(u, undefined, 'wrong password')))
+  assert.deepEqual(answers.map((r) => r.status).sort(), [...Array(10).fill(401), ...Array(4).fill(429)])
+  expectError(await login(u), 429, 'TOO_MANY_ATTEMPTS')
+  assert.equal((await login(await register())).status, 200)
+  forgetAttempts()
+  assert.equal((await login(u)).status, 200)
+
+  assert.equal(network('203.0.113.7'), '203.0.113.7')
+  assert.equal(network('2001:db8:1:2:3:4:5:6'), network('2001:db8:1:2::9'), 'an IPv6 customer has a whole /64')
+  assert.equal(network('2001:db8::1'), '2001:db8:0:0')
+})
+
+/** The code of an authenticator app, `ahead` steps of 30 seconds from now. */
+function appCode(secret, ahead = 0) {
+  const bits = [...secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('')
+  const key = Buffer.from(bits.match(/.{8}/g).map((b) => parseInt(b, 2)))
+  const step = Buffer.alloc(8)
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + ahead))
+  const h = createHmac('sha1', key).update(step).digest()
+  return String((h.readUInt32BE(h[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0')
+}
+
+async function enableMfa(token) {
+  const { secret, recoveryCodes } = (await call('POST', '/auth/mfa/setup', { token })).body
+  assert.equal((await call('POST', '/auth/mfa/verify', { token, body: { code: appCode(secret) } })).status, 200)
+  return { secret, recoveryCodes }
+}
+
+test('a two-factor code works once and cannot be guessed; recovery codes also switch it off', async () => {
+  const u = await register()
+  const { secret, recoveryCodes } = await enableMfa(u.token)
+  expectError(await login(u), 401, 'MFA_REQUIRED')
+  const code = appCode(secret)
+  assert.equal((await login(u, code)).status, 200)
+  expectError(await login(u, code), 401, 'MFA_INVALID')
+  assert.equal((await login(u, recoveryCodes[0])).status, 200)
+  expectError(await login(u, recoveryCodes[0]), 401, 'MFA_INVALID')
+
+  const answers = await Promise.all(Array.from({ length: 12 }, () => login(u, 'no code')))
+  assert.equal(answers.filter((r) => r.status === 401).length, 9, 'one wrong code was counted before')
+  expectError(await login(u, recoveryCodes[1]), 429, 'TOO_MANY_ATTEMPTS')
+  forgetAttempts()
+
+  const disable = (c) => call('POST', '/auth/mfa/disable', { token: u.token, body: { code: c } })
+  expectError(await disable(recoveryCodes[0]), 400, 'MFA_INVALID')
+  assert.equal((await disable(recoveryCodes[1])).status, 204)
+  assert.equal((await login(u)).status, 200)
+})
+
+test('Google sign-in takes a recovery code; its account has no password to change', async () => {
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url')
+  const now = Math.floor(Date.now() / 1000)
+  const claims = {
+    iss: 'https://securetoken.google.com/test-project', aud: 'test-project', sub: 'g1', iat: now, exp: now + 600,
+    email: 'google1@example.com', email_verified: true, name: `Very ${'long '.repeat(60)}name`, firebase: { sign_in_provider: 'google.com' },
+  }
+  const signed = `${b64({ alg: 'RS256', kid: 'test' })}.${b64(claims)}`
+  const idToken = `${signed}.${sign('sha256', Buffer.from(signed), google.privateKey).toString('base64url')}`
+  const signIn = (mfaCode) => call('POST', '/auth/firebase', { body: { idToken, mfaCode } })
+
+  const first = await signIn()
+  assert.equal(first.status, 200, JSON.stringify(first.body))
+  assert.ok(first.body.user.name.length <= 100)
+  const token = first.body.tokens.accessToken
+  expectError(await call('PUT', '/auth/password', { token, body: { currentPassword: 'x', newPassword: PASSWORD } }), 400, 'NO_PASSWORD')
+  const { recoveryCodes } = await enableMfa(token)
+  expectError(await signIn(), 401, 'MFA_REQUIRED')
+  assert.equal((await signIn(recoveryCodes[0])).status, 200)
+  expectError(await signIn(recoveryCodes[0]), 401, 'MFA_INVALID')
+})
+
+test('changing the password ends every other session at once and goes on in this one', async () => {
+  const u = await register()
+  const elsewhere = (await login(u)).body.tokens
+  const change = (currentPassword) => call('PUT', '/auth/password', { token: u.token, body: { currentPassword, newPassword: 'another good password' } })
+  expectError(await change('wrong password'), 400, 'INVALID_PASSWORD')
+  const changed = await change(PASSWORD)
+  assert.equal(changed.status, 200)
+  for (const token of [u.token, elsewhere.accessToken]) expectError(await call('GET', '/auth/me', { token }), 401, 'UNAUTHORIZED')
+  for (const token of [u.refresh, elsewhere.refreshToken]) expectError(await refresh(token), 401, 'UNAUTHORIZED')
+  assert.equal((await call('GET', '/auth/me', { token: changed.body.accessToken })).status, 200)
+  assert.equal((await refresh(changed.body.refreshToken)).status, 200)
+  assert.equal((await login(u, undefined, 'another good password')).status, 200)
 })
 
 test('signing out ends the session', async () => {
@@ -182,6 +294,31 @@ test('an organization keeps at least one owner', async () => {
   assert.equal((await call('DELETE', '/auth/account', { token: owner.token })).status, 204)
 })
 
+test('of two owners who leave at the same moment, one stays', async () => {
+  const steps = [
+    (u, org) => ['PUT', `${org}/members/${u.id}`, { role: 'member' }],
+    (u, org) => ['DELETE', `${org}/members/${u.id}`],
+    () => ['DELETE', '/auth/account'],
+  ]
+  for (const step of steps) {
+    for (let i = 0; i < 4; i++) {
+      const pair = [await register(), await register()]
+      const guest = await register()
+      await join_(pair[0], pair[1], 'admin')
+      await join_(pair[0], guest, 'member')
+      const org = `/tenants/${pair[0].tenant}`
+      assert.equal((await call('PUT', `${org}/members/${pair[1].id}`, { token: pair[0].token, body: { role: 'owner' } })).status, 204)
+      const answers = await Promise.all(pair.map((u) => {
+        const [method, path, body] = step(u, org)
+        return call(method, path, { token: u.token, body, slow: true })
+      }))
+      assert.deepEqual(answers.map((r) => r.status).sort(), [204, 409])
+      const members = (await call('GET', `${org}/members`, { token: guest.token })).body
+      assert.equal(members.filter((m) => m.role === 'owner').length, 1)
+    }
+  }
+})
+
 test('the dashboard follows the chosen organization', async () => {
   const owner = await register()
   const guest = await register()
@@ -211,6 +348,32 @@ test('the free plan stops at 5 members, a paid plan lifts the limit', async () =
   assert.equal((await call('POST', '/billing/subscribe', { token: owner.token, body: { planId: 'free' } })).status, 200)
   for (let i = 0; i < 4; i++) assert.equal((await accept(await register(), tokens[i])).status, 200)
   expectError(await accept(await register(), tokens[4]), 402, 'SEAT_LIMIT')
+})
+
+test('a canceled plan ends with its period, the others renew', async () => {
+  const owner = await register()
+  const get = async (path) => (await call('GET', path, { token: owner.token })).body
+  const over = (extra) => sql(`UPDATE subscriptions SET created_at = '2026-01-31T10:00:00.000Z', current_period_start = '2026-01-31T10:00:00.000Z',
+    current_period_end = '2026-02-28T10:00:00.000Z' ${extra} WHERE tenant_id = '${owner.tenant}'`)
+  await call('POST', '/billing/subscribe', { token: owner.token, body: { planId: 'pro' } })
+
+  over('')
+  const sub = await get('/billing/subscription')
+  assert.equal(sub.planId, 'pro')
+  const [start, end] = [Date.parse(sub.currentPeriodStart), Date.parse(sub.currentPeriodEnd)]
+  assert.ok(start <= Date.now() && Date.now() < end, `${sub.currentPeriodStart} - ${sub.currentPeriodEnd}`)
+
+  for (let i = 1; i <= 5; i++) await join_(owner, await register(), 'member')
+  over(', cancel_at_period_end = 1')
+  expectError(await invite(owner, 'late-guest@example.com'), 402, 'SEAT_LIMIT')
+  assert.equal(await get('/billing/subscription'), null)
+  const dash = await get('/dashboard')
+  assert.deepEqual([dash.plan.id, dash.monthlyCost, dash.members], ['free', 0, 6])
+  assert.equal((await get('/tenants')).data[0].plan, 'free')
+  expectError(await call('POST', '/billing/subscription/resume', { token: owner.token }), 404, 'NO_SUBSCRIPTION')
+
+  const day = (from, n) => addMonths(new Date(`${from}T10:00:00Z`), n).toISOString().slice(0, 10)
+  assert.deepEqual([day('2026-01-31', 1), day('2026-01-31', 2), day('2026-12-15', 1), day('2028-02-29', 12)], ['2026-02-28', '2026-03-31', '2027-01-15', '2029-02-28'])
 })
 
 test('an invitation is a link that works once', async () => {
@@ -428,6 +591,50 @@ test('the admin area is for platform admins only', async () => {
   assert.equal((await call('GET', `/tenants/${other.tenant}`, { token: u.token })).body.status, 'suspended')
 })
 
+test('names, settings and the audit log have a limit', async () => {
+  const u = await register()
+  const name = 'ก'.repeat(101)
+  const invalid = async (field, r) => {
+    expectError(await r, 422, 'VALIDATION_ERROR')
+    assert.ok((await r).body.details[field], JSON.stringify((await r).body))
+  }
+  const put = (body) => call('PUT', `/tenants/${u.tenant}`, { token: u.token, body })
+  await invalid('name', call('PUT', '/auth/profile', { token: u.token, body: { name } }))
+  await invalid('name', call('POST', '/tenants', { token: u.token, body: { name, slug: 'long-name' } }))
+  await invalid('tenantName', call('POST', '/auth/register', { body: { name: 'X', email: 'long@example.com', password: PASSWORD, tenantName: name, tenantSlug: 'long-name' } }))
+  await invalid('name', put({ name }))
+  await invalid('settings', put({ settings: { text: 'x'.repeat(5000) } }))
+  await invalid('settings', put({ settings: Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`key${i}`, null])) }))
+  await invalid('logoUrl', put({ logoUrl: 'javascript:alert(1)' }))
+  assert.equal((await put({ settings: { text: 'x'.repeat(3000) } })).status, 200)
+  await invalid('settings', put({ settings: { more: 'x'.repeat(3000) } }))
+
+  assert.equal((await put({ name: 'ก'.repeat(100), logoUrl: 'https://example.com/logo.png', junk: 'secret junk' })).status, 200)
+  sql(`UPDATE users SET is_platform_admin = 1 WHERE id = '${u.id}'`)
+  const [entry] = (await call('GET', '/admin/audit', { token: u.token })).body
+  assert.deepEqual(entry.details, { name: 'ก'.repeat(100), settings: { logoUrl: 'https://example.com/logo.png' } })
+})
+
+test('the list of organizations: search, status and plan', async () => {
+  const boss = await register()
+  const other = await register()
+  sql(`UPDATE users SET is_platform_admin = 1 WHERE id = '${boss.id}'`)
+  const name = `บริษัท 100%_${'ก'.repeat(80)}`
+  assert.equal((await call('PUT', `/tenants/${other.tenant}`, { token: other.token, body: { name } })).status, 200)
+  await call('POST', '/billing/subscribe', { token: other.token, body: { planId: 'enterprise' } })
+  const list = async (query) => {
+    const r = await call('GET', `/tenants?${new URLSearchParams(query)}`, { token: boss.token })
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    return r.body.data.map((t) => t.id)
+  }
+  assert.deepEqual(await list({ search: name }), [other.tenant])
+  assert.deepEqual(await list({ search: '100%_' }), [other.tenant])
+  assert.deepEqual(await list({ plan: 'enterprise' }), [other.tenant])
+  assert.deepEqual(await list({ plan: 'enterprise', status: 'suspended' }), [])
+  assert.deepEqual(await list({ page: '99999999999999999999' }), [])
+  assert.ok((await list({ status: 'active' })).includes(other.tenant))
+})
+
 test('broken requests get a clear answer, never a crash', async () => {
   const u = await register()
   expectError(await call('GET', '/tenants/%E0%A4', { token: u.token }), 400, 'BAD_REQUEST')
@@ -436,4 +643,9 @@ test('broken requests get a clear answer, never a crash', async () => {
   expectError(await call('PATCH', '/tenants'), 405, 'METHOD_NOT_ALLOWED')
   const r = await fetch(`${BASE}/api/v1/auth/login`, { method: 'POST', body: '{not json' })
   assert.equal(r.status, 400)
+  assert.equal(r.headers.get('X-Content-Type-Options'), 'nosniff')
+  for (const path of ['constructor', 'constructor/callback', 'nobody']) {
+    const start = await fetch(`${BASE}/api/v1/auth/oauth/${path}`, { redirect: 'manual' })
+    assert.deepEqual([start.status, start.headers.get('Location')], [302, '/login?oauth_error=unknown_provider'])
+  }
 })

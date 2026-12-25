@@ -44,7 +44,8 @@ type Claims struct {
 	TenantID    string   `json:"tenant_id"`
 	Role        string   `json:"role"`
 	Permissions []string `json:"permissions,omitempty"`
-	TokenType   string   `json:"token_type"` // "access" or "refresh"
+	TokenType   string   `json:"token_type"`    // "access" or "refresh"
+	Version     int      `json:"ver,omitempty"` // users.token_version when the token was made
 }
 
 // Service provides JWT token generation, validation, and rotation.
@@ -66,6 +67,12 @@ func NewService(cfg Config) *Service {
 
 // GenerateTokenPair creates a new access/refresh token pair for the given user.
 func (s *Service) GenerateTokenPair(userID, tenantID, role string, permissions []string) (*TokenPair, error) {
+	return s.GenerateVersionedPair(userID, tenantID, role, permissions, 0)
+}
+
+// GenerateVersionedPair is GenerateTokenPair with a version the caller compares with the user's
+// current one, so that all tokens of a user can be ended at once.
+func (s *Service) GenerateVersionedPair(userID, tenantID, role string, permissions []string, version int) (*TokenPair, error) {
 	now := time.Now()
 	accessID, err := generateTokenID()
 	if err != nil {
@@ -91,6 +98,7 @@ func (s *Service) GenerateTokenPair(userID, tenantID, role string, permissions [
 		Role:        role,
 		Permissions: permissions,
 		TokenType:   "access",
+		Version:     version,
 	}
 
 	accessToken, err := s.signToken(accessClaims, s.config.AccessSecret)
@@ -112,6 +120,7 @@ func (s *Service) GenerateTokenPair(userID, tenantID, role string, permissions [
 		TenantID:  tenantID,
 		Role:      role,
 		TokenType: "refresh",
+		Version:   version,
 	}
 
 	refreshToken, err := s.signToken(refreshClaims, s.config.RefreshSecret)

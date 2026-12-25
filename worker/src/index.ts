@@ -120,7 +120,9 @@ export default {
       if (!env.JWT_ACCESS_SECRET || !env.JWT_REFRESH_SECRET) {
         return json({ code: 'MISCONFIGURED', message: 'server secrets are not set' }, 500)
       }
-      return handleApi(req, env, url)
+      const res = await handleApi(req, env, url)
+      res.headers.set('X-Content-Type-Options', 'nosniff') // pages and files have theirs in frontend/public/_headers
+      return res
     }
     return env.ASSETS.fetch(req)
   },

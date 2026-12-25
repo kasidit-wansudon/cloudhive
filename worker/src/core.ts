@@ -21,6 +21,8 @@ export interface Ctx {
 
 export const db = (c: Ctx) => c.env.DB
 
+const userAgent = (c: Ctx): string | null => c.req.headers.get('User-Agent')?.slice(0, 300) ?? null
+
 export async function membership(c: Ctx, tenantId: string, userId: string): Promise<{ role: string; status: string } | null> {
   if (!isUUID(tenantId)) return null
   return db(c)
@@ -79,7 +81,7 @@ export async function authenticate(c: Ctx): Promise<void> {
 // ==================== Tokens ====================
 
 /** Signs a token pair and records the refresh token (hashed) so it can be rotated/revoked. */
-export async function issueTokens(c: Ctx, userId: string, tenantId: string, familyId?: string) {
+export async function issueTokens(c: Ctx, userId: string, tenantId: string) {
   const u = await db(c).prepare('SELECT token_version FROM users WHERE id = ?').bind(userId).first<{ token_version: number }>()
   const t = await signTokenPair(c.env, userId, tenantId, u?.token_version ?? 0)
   await db(c)
@@ -87,16 +89,33 @@ export async function issueTokens(c: Ctx, userId: string, tenantId: string, fami
       `INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, user_agent, ip_address, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(
-      crypto.randomUUID(),
-      userId,
-      await sha256(t.refresh),
-      familyId ?? crypto.randomUUID(),
-      c.req.headers.get('User-Agent'),
-      clientIP(c.req),
-      t.refreshExp,
-    )
+    .bind(crypto.randomUUID(), userId, await sha256(t.refresh), crypto.randomUUID(), userAgent(c), clientIP(c.req), t.refreshExp)
     .run()
+  return { accessToken: t.access, refreshToken: t.refresh, expiresAt: t.accessExp }
+}
+
+// The answer to a refresh can get lost: the page is reloaded or the network drops. For this long the
+// browser may show the old token once more; after that it counts as stolen.
+const LOST_ANSWER_MS = 15_000
+
+/** Exchanges a refresh token for a new pair in the same family. Null: it was used before or its session is over. */
+export async function rotateTokens(c: Ctx, old: { id: string; family_id: string }, userId: string, tenantId: string, version: number) {
+  const t = await signTokenPair(c.env, userId, tenantId, version)
+  const [added] = await db(c).batch([
+    db(c)
+      .prepare(
+        `INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, user_agent, ip_address, expires_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE EXISTS (SELECT 1 FROM refresh_tokens WHERE id = ?8 AND (revoked = 0 OR revoked_at > ?9))
+           AND EXISTS (SELECT 1 FROM refresh_tokens WHERE family_id = ?4 AND revoked = 0)`,
+      )
+      .bind(
+        crypto.randomUUID(), userId, await sha256(t.refresh), old.family_id, userAgent(c), clientIP(c.req), t.refreshExp,
+        old.id, new Date(Date.now() - LOST_ANSWER_MS).toISOString(),
+      ),
+    db(c).prepare('UPDATE refresh_tokens SET revoked = 1, revoked_at = ? WHERE id = ? AND revoked = 0').bind(now(), old.id),
+  ])
+  if (added.meta.changes !== 1) return null
   return { accessToken: t.access, refreshToken: t.refresh, expiresAt: t.accessExp }
 }
 
@@ -182,7 +201,7 @@ export function auditStmt(
       resourceId,
       newValues === undefined ? null : JSON.stringify(newValues),
       clientIP(c.req),
-      c.req.headers.get('User-Agent'),
+      userAgent(c),
       now(),
     )
 }

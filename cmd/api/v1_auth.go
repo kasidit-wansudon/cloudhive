@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	qrcode "github.com/skip2/go-qrcode"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/kasidit-wansudon/cloudhive/internal/pkg/database"
 )
 
 var slugRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,48}[a-z0-9])$`)
@@ -43,8 +46,8 @@ func (a *v1API) register(w http.ResponseWriter, r *http.Request) {
 	in.TenantSlug = strings.ToLower(strings.TrimSpace(in.TenantSlug))
 
 	errs := map[string][]string{}
-	if in.Name == "" {
-		errs["name"] = []string{"name is required"}
+	if bad := nameProblem(in.Name, "name"); bad != nil {
+		errs["name"] = bad
 	}
 	if !validEmail(in.Email) {
 		errs["email"] = []string{"a valid email is required"}
@@ -52,8 +55,8 @@ func (a *v1API) register(w http.ResponseWriter, r *http.Request) {
 	if len(in.Password) < 8 || len(in.Password) > 72 {
 		errs["password"] = []string{"password must be 8-72 characters"}
 	}
-	if in.TenantName == "" {
-		errs["tenantName"] = []string{"organization name is required"}
+	if bad := nameProblem(in.TenantName, "organization name"); bad != nil {
+		errs["tenantName"] = bad
 	}
 	if !slugRe.MatchString(in.TenantSlug) {
 		errs["tenantSlug"] = []string{"slug must be 3-50 chars: lowercase letters, digits, dashes"}
@@ -118,7 +121,7 @@ func (a *v1API) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tokens, err := a.issueTokens(ctx, r, userID, tenantID, "owner", "")
+	tokens, err := a.issueTokens(ctx, a.db, r, userID, tenantID, "owner", "")
 	if err != nil {
 		a.internal(w, r, err)
 		return
@@ -143,6 +146,10 @@ func (a *v1API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
 	ctx := r.Context()
+	attempts := loginKey(r, in.Email)
+	if !a.takeAttempt(w, r, attempts) {
+		return
+	}
 
 	var (
 		userID, status string
@@ -164,25 +171,21 @@ func (a *v1API) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid email or password")
 		return
 	}
+	a.clearAttempts(ctx, attempts)
 	if status != "active" {
 		writeErr(w, http.StatusForbidden, "ACCOUNT_DISABLED", "this account is "+status)
 		return
 	}
 
 	// Second factor.
-	var secret string
-	var backup []string
-	err = a.db.QueryRow(ctx,
-		`SELECT secret, COALESCE(backup_codes, '{}') FROM mfa_secrets WHERE user_id = $1 AND verified`, userID,
-	).Scan(&secret, &backup)
+	secret, err := a.enabledMFA(ctx, userID)
 	if err == nil {
 		code := strings.TrimSpace(in.MFACode)
 		if code == "" {
 			writeErr(w, http.StatusUnauthorized, "MFA_REQUIRED", "enter the code from your authenticator app")
 			return
 		}
-		if !a.mfa.ValidateCode(secret, code) && !a.consumeBackupCode(r, userID, backup, code) {
-			writeErr(w, http.StatusUnauthorized, "MFA_INVALID", "invalid authentication code")
+		if !a.useSecondFactor(w, r, userID, secret, code, http.StatusUnauthorized) {
 			return
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -193,7 +196,7 @@ func (a *v1API) login(w http.ResponseWriter, r *http.Request) {
 	_, _ = a.db.Exec(ctx, `UPDATE users SET last_login_at = NOW() WHERE id = $1`, userID)
 
 	tenantID, role := a.defaultTenant(ctx, userID)
-	tokens, err := a.issueTokens(ctx, r, userID, tenantID, role, "")
+	tokens, err := a.issueTokens(ctx, a.db, r, userID, tenantID, role, "")
 	if err != nil {
 		a.internal(w, r, err)
 		return
@@ -205,18 +208,6 @@ func (a *v1API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(ctx, r, tenantID, userID, "user.login", "user", userID, nil)
 	writeJSONv1(w, http.StatusOK, map[string]any{"tokens": tokens, "user": user})
-}
-
-func (a *v1API) consumeBackupCode(r *http.Request, userID string, stored []string, code string) bool {
-	h := hashToken(strings.ToUpper(code))
-	for i, s := range stored {
-		if s == h {
-			rest := append(append([]string{}, stored[:i]...), stored[i+1:]...)
-			_, err := a.db.Exec(r.Context(), `UPDATE mfa_secrets SET backup_codes = $2 WHERE user_id = $1`, userID, rest)
-			return err == nil
-		}
-	}
-	return false
 }
 
 func (a *v1API) refresh(w http.ResponseWriter, r *http.Request) {
@@ -233,30 +224,14 @@ func (a *v1API) refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
-	// Rotate: the presented token must be live; revoke it in the same statement.
-	var familyID string
-	var revoked bool
-	err = a.db.QueryRow(ctx,
-		`WITH old AS (SELECT id, family_id, revoked FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE)
-		 UPDATE refresh_tokens t SET revoked = TRUE, revoked_at = NOW()
-		 FROM old WHERE t.id = old.id RETURNING old.family_id, old.revoked`,
-		hashToken(in.RefreshToken)).Scan(&familyID, &revoked)
-	if err != nil {
-		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid refresh token")
-		return
-	}
-	if revoked {
-		// Reuse of a rotated token: assume theft and kill the whole family.
-		_, _ = a.db.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE family_id = $1`, familyID)
-		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "refresh token reuse detected")
+	var status string
+	var version int
+	if err := a.db.QueryRow(ctx, `SELECT status, token_version FROM users WHERE id = $1`, claims.UserID).Scan(&status, &version); err != nil ||
+		status != "active" || version != claims.Version {
+		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "session is no longer valid")
 		return
 	}
 
-	var status string
-	if err := a.db.QueryRow(ctx, `SELECT status FROM users WHERE id = $1`, claims.UserID).Scan(&status); err != nil || status != "active" {
-		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "account is not active")
-		return
-	}
 	// Membership may have changed since the token was issued.
 	tenantID, role := claims.TenantID, ""
 	if tenantID != "" {
@@ -264,7 +239,49 @@ func (a *v1API) refresh(w http.ResponseWriter, r *http.Request) {
 			tenantID, role = a.defaultTenant(ctx, claims.UserID)
 		}
 	}
-	tokens, err := a.issueTokens(ctx, r, claims.UserID, tenantID, role, familyID)
+
+	// Rotate: the presented token must be live. The answer to a refresh can get lost (a reload, a
+	// dropped network), so for a moment the token before it is accepted once more.
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var tokenID, familyID string
+	var usable bool
+	err = tx.QueryRow(ctx, `
+		SELECT id, family_id, NOT revoked OR revoked_at > NOW() - INTERVAL '15 seconds'
+		FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`, hashToken(in.RefreshToken)).Scan(&tokenID, &familyID, &usable)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid refresh token")
+		return
+	}
+	var live bool // false when the session has ended meanwhile
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM refresh_tokens WHERE family_id = $1 AND NOT revoked)`, familyID).Scan(&live); err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	if !usable || !live {
+		// Reuse of a rotated token: assume theft and kill the whole family.
+		_, err = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE family_id = $1 AND NOT revoked`, familyID)
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			a.internal(w, r, err)
+			return
+		}
+		writeErr(w, http.StatusUnauthorized, "UNAUTHORIZED", "refresh token reuse detected")
+		return
+	}
+	tokens, err := a.issueTokens(ctx, tx, r, claims.UserID, tenantID, role, familyID)
+	if err == nil {
+		_, err = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE id = $1 AND NOT revoked`, tokenID)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	if err != nil {
 		a.internal(w, r, err)
 		return
@@ -283,11 +300,22 @@ func (a *v1API) logout(w http.ResponseWriter, r *http.Request, p *principal) {
 			hashToken(in.RefreshToken), p.UserID)
 	} else {
 		// The frontend does not send its refresh token: end every session of this user.
-		_, _ = a.db.Exec(r.Context(),
-			`UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE user_id = $1 AND NOT revoked`, p.UserID)
+		if err := a.endSessions(r.Context(), a.db, p.UserID); err != nil {
+			a.internal(w, r, err)
+			return
+		}
 	}
 	a.jwt.BlacklistToken(p.TokenID, p.TokenExpiry)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// endSessions makes every token of the user worthless.
+func (a *v1API) endSessions(ctx context.Context, db database.Querier, userID string) error {
+	_, err := db.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE user_id = $1 AND NOT revoked`, userID)
+	if err == nil {
+		_, err = db.Exec(ctx, `UPDATE users SET token_version = token_version + 1 WHERE id = $1`, userID)
+	}
+	return err
 }
 
 // ==================== Profile ====================
@@ -312,8 +340,8 @@ func (a *v1API) updateProfile(w http.ResponseWriter, r *http.Request, p *princip
 	ctx := r.Context()
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
-		if name == "" {
-			writeValidation(w, map[string][]string{"name": {"name is required"}})
+		if bad := nameProblem(name, "name"); bad != nil {
+			writeValidation(w, map[string][]string{"name": bad})
 			return
 		}
 		first, last := splitName(name)
@@ -359,30 +387,62 @@ func (a *v1API) changePassword(w http.ResponseWriter, r *http.Request, p *princi
 		a.internal(w, r, err)
 		return
 	}
-	if hash == nil || bcrypt.CompareHashAndPassword([]byte(*hash), []byte(in.CurrentPassword)) != nil {
+	if hash == nil {
+		writeErr(w, http.StatusBadRequest, "NO_PASSWORD", "This account has no password.")
+		return
+	}
+	attempts := "password:" + p.UserID
+	if !a.takeAttempt(w, r, attempts) {
+		return
+	}
+	if bcrypt.CompareHashAndPassword([]byte(*hash), []byte(in.CurrentPassword)) != nil {
 		writeErr(w, http.StatusBadRequest, "INVALID_PASSWORD", "current password is incorrect")
 		return
 	}
+	a.clearAttempts(ctx, attempts)
 	newHash, err := bcrypt.GenerateFromPassword([]byte(in.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
 		a.internal(w, r, err)
 		return
 	}
-	if _, err := a.db.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, p.UserID, string(newHash)); err != nil {
+	// Every session ends at once; this one goes on with the new tokens in the answer.
+	var tokens *tokensJSON
+	err = database.WithTx(ctx, a.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, p.UserID, string(newHash)); err != nil {
+			return err
+		}
+		if err := a.endSessions(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		var err error
+		tokens, err = a.issueTokens(ctx, tx, r, p.UserID, p.TenantID, p.TenantRole, "")
+		return err
+	})
+	if err != nil {
 		a.internal(w, r, err)
 		return
 	}
-	// Other sessions must sign in again.
-	_, _ = a.db.Exec(ctx, `UPDATE refresh_tokens SET revoked = TRUE, revoked_at = NOW() WHERE user_id = $1 AND NOT revoked`, p.UserID)
 	a.audit(ctx, r, p.TenantID, p.UserID, "user.password_changed", "user", p.UserID, nil)
-	w.WriteHeader(http.StatusNoContent)
+	writeJSONv1(w, http.StatusOK, tokens)
 }
 
 func (a *v1API) deleteAccount(w http.ResponseWriter, r *http.Request, p *principal) {
 	ctx := r.Context()
+	tx, err := a.db.Begin(ctx)
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Of two owners who leave at the same moment, the second waits here.
+	if _, err = tx.Exec(ctx, `
+		SELECT id FROM tenants WHERE id IN (SELECT tenant_id FROM tenant_members WHERE user_id = $1) ORDER BY id FOR UPDATE`, p.UserID); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	// Refuse if the user is the only owner of a tenant that still has other members.
 	var blocking int
-	err := a.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT COUNT(*) FROM tenant_members m
 		WHERE m.user_id = $1 AND m.role = 'owner'
 		  AND NOT EXISTS (SELECT 1 FROM current_members o WHERE o.tenant_id = m.tenant_id AND o.role = 'owner' AND o.user_id <> $1)
@@ -396,12 +456,6 @@ func (a *v1API) deleteAccount(w http.ResponseWriter, r *http.Request, p *princip
 		writeErr(w, http.StatusConflict, "OWNER_REQUIRED", "transfer ownership of your organizations before deleting your account")
 		return
 	}
-	tx, err := a.db.Begin(ctx)
-	if err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	// Tenants where this user is the only member go with the account.
 	if _, err = tx.Exec(ctx, `
 		DELETE FROM tenants t WHERE EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id = $1)
@@ -497,13 +551,16 @@ func (a *v1API) mfaDisable(w http.ResponseWriter, r *http.Request, p *principal)
 		return
 	}
 	ctx := r.Context()
-	var secret string
-	if err := a.db.QueryRow(ctx, `SELECT secret FROM mfa_secrets WHERE user_id = $1 AND verified`, p.UserID).Scan(&secret); err != nil {
+	secret, err := a.enabledMFA(ctx, p.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeErr(w, http.StatusBadRequest, "MFA_NOT_ENABLED", "two-factor authentication is not enabled")
 		return
 	}
-	if !a.mfa.ValidateCode(secret, strings.TrimSpace(in.Code)) {
-		writeErr(w, http.StatusBadRequest, "MFA_INVALID", "invalid authentication code")
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	if !a.useSecondFactor(w, r, p.UserID, secret, strings.TrimSpace(in.Code), http.StatusBadRequest) {
 		return
 	}
 	if _, err := a.db.Exec(ctx, `DELETE FROM mfa_secrets WHERE user_id = $1`, p.UserID); err != nil {

@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/kasidit-wansudon/cloudhive/internal/pkg/database"
 )
 
 type planLimits struct {
@@ -62,14 +65,77 @@ type subscriptionJSON struct {
 	CancelAtPeriodEnd  bool      `json:"cancelAtPeriodEnd"`
 }
 
-// requireTenant ensures the caller has a current tenant that is not suspended.
-func requireTenant(w http.ResponseWriter, p *principal) bool {
+// addMonths returns the same day n months later, or the last day of a shorter month.
+func addMonths(from time.Time, n int) time.Time {
+	from = from.UTC()
+	first := from.AddDate(0, 0, 1-from.Day()).AddDate(0, n, 0)
+	last := first.AddDate(0, 1, -1).Day()
+	return first.AddDate(0, 0, min(from.Day(), last)-1)
+}
+
+// settlePlans brings plans up to date before they are read; there is no payment provider that would do it.
+// Canceled plans whose period is over fall back to Free, everywhere. The other plans of the given
+// organization renew: their period moves on, counted from the day the plan was chosen.
+func (a *v1API) settlePlans(ctx context.Context, tenantID string) error {
+	const over = `status IN ('active','trialing','past_due') AND current_period_end <= NOW()`
+	rows, err := a.db.Query(ctx, `
+		SELECT id, cancel_at_period_end, created_at, COALESCE(current_period_end - current_period_start > INTERVAL '40 days', FALSE)
+		FROM subscriptions WHERE `+over+` AND (cancel_at_period_end OR tenant_id::text = $1)`, tenantID)
+	if err != nil {
+		return err
+	}
+	type sub struct {
+		ID       string
+		Canceled bool
+		Created  time.Time
+		Yearly   bool
+	}
+	due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[sub])
+	if err != nil || len(due) == 0 {
+		return err
+	}
+	return database.WithTx(ctx, a.db, func(tx pgx.Tx) error {
+		const ended = over + ` AND cancel_at_period_end`
+		if _, err := tx.Exec(ctx, `UPDATE tenants SET plan = 'free' WHERE id IN (SELECT tenant_id FROM subscriptions WHERE `+ended+`)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE subscriptions SET status = 'canceled', canceled_at = current_period_end WHERE `+ended); err != nil {
+			return err
+		}
+		for _, s := range due {
+			if s.Canceled {
+				continue
+			}
+			step := 1
+			if s.Yearly {
+				step = 12
+			}
+			n := step
+			for !addMonths(s.Created, n).After(time.Now()) {
+				n += step
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE subscriptions SET current_period_start = $2, current_period_end = $3
+				WHERE id = $1 AND NOT cancel_at_period_end AND `+over, s.ID, addMonths(s.Created, n-step), addMonths(s.Created, n)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// requireTenant ensures the caller has a current tenant that is not suspended, with its plan up to date.
+func (a *v1API) requireTenant(w http.ResponseWriter, r *http.Request, p *principal) bool {
 	if p.TenantID == "" {
 		writeErr(w, http.StatusBadRequest, "NO_TENANT", "you do not belong to an organization")
 		return false
 	}
 	if p.TenantSuspended && !p.IsPlatformAdmin {
 		writeSuspended(w)
+		return false
+	}
+	if err := a.settlePlans(r.Context(), p.TenantID); err != nil {
+		a.internal(w, r, err)
 		return false
 	}
 	return true
@@ -105,7 +171,7 @@ func (a *v1API) currentSubscription(r *http.Request, tenantID string) (*subscrip
 }
 
 func (a *v1API) getSubscription(w http.ResponseWriter, r *http.Request, p *principal) {
-	if !requireTenant(w, p) {
+	if !a.requireTenant(w, r, p) {
 		return
 	}
 	s, err := a.currentSubscription(r, p.TenantID)
@@ -116,8 +182,8 @@ func (a *v1API) getSubscription(w http.ResponseWriter, r *http.Request, p *princ
 	writeJSONv1(w, http.StatusOK, s) // null when on the free plan
 }
 
-func (a *v1API) canManageBilling(w http.ResponseWriter, p *principal) bool {
-	if !requireTenant(w, p) {
+func (a *v1API) canManageBilling(w http.ResponseWriter, r *http.Request, p *principal) bool {
+	if !a.requireTenant(w, r, p) {
 		return false
 	}
 	if p.TenantRole != "owner" && p.TenantRole != "admin" && !p.IsPlatformAdmin {
@@ -128,7 +194,7 @@ func (a *v1API) canManageBilling(w http.ResponseWriter, p *principal) bool {
 }
 
 func (a *v1API) subscribe(w http.ResponseWriter, r *http.Request, p *principal) {
-	if !a.canManageBilling(w, p) {
+	if !a.canManageBilling(w, r, p) {
 		return
 	}
 	var in struct {
@@ -167,13 +233,13 @@ func (a *v1API) subscribe(w http.ResponseWriter, r *http.Request, p *principal) 
 	}
 	if plan.MonthlyPrice > 0 {
 		now := time.Now()
-		end := now.AddDate(0, 1, 0)
+		end := addMonths(now, 1)
 		if in.BillingCycle == "yearly" {
-			end = now.AddDate(1, 0, 0)
+			end = addMonths(now, 12)
 		}
 		if _, err = tx.Exec(ctx, `
-			INSERT INTO subscriptions (tenant_id, plan, status, current_period_start, current_period_end)
-			VALUES ($1, $2, 'active', $3, $4)`, p.TenantID, plan.ID, now, end); err != nil {
+			INSERT INTO subscriptions (tenant_id, plan, status, current_period_start, current_period_end, created_at)
+			VALUES ($1, $2, 'active', $3, $4, $3)`, p.TenantID, plan.ID, now, end); err != nil {
 			a.internal(w, r, err)
 			return
 		}
@@ -191,7 +257,7 @@ func (a *v1API) subscribe(w http.ResponseWriter, r *http.Request, p *principal) 
 }
 
 func (a *v1API) setCancelAtPeriodEnd(w http.ResponseWriter, r *http.Request, p *principal, cancel bool) {
-	if !a.canManageBilling(w, p) {
+	if !a.canManageBilling(w, r, p) {
 		return
 	}
 	tag, err := a.db.Exec(r.Context(), `
@@ -235,7 +301,7 @@ type invoiceJSON struct {
 }
 
 func (a *v1API) listInvoices(w http.ResponseWriter, r *http.Request, p *principal) {
-	if !requireTenant(w, p) {
+	if !a.requireTenant(w, r, p) {
 		return
 	}
 	page, size := pageParams(r)
@@ -284,7 +350,7 @@ func usageItem(metric, unit string, current int64, limit int) usageJSON {
 }
 
 func (a *v1API) getUsage(w http.ResponseWriter, r *http.Request, p *principal) {
-	if !requireTenant(w, p) {
+	if !a.requireTenant(w, r, p) {
 		return
 	}
 	ctx := r.Context()

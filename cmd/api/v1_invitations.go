@@ -70,6 +70,10 @@ func (a *v1API) inviteMember(w http.ResponseWriter, r *http.Request, p *principa
 		return
 	}
 	ctx := r.Context()
+	if err := a.settlePlans(ctx, id); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	var planID string
 	var member bool
 	var seats int // open links hold a seat
@@ -253,6 +257,10 @@ func (a *v1API) lookupInvitation(w http.ResponseWriter, r *http.Request) {
 // acceptInvitation lets the signed-in user join; the link stops working.
 func (a *v1API) acceptInvitation(w http.ResponseWriter, r *http.Request, p *principal) {
 	ctx := r.Context()
+	if err := a.settlePlans(ctx, ""); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	tx, err := a.db.Begin(ctx)
 	if err != nil {
 		a.internal(w, r, err)
@@ -297,12 +305,14 @@ func (a *v1API) acceptInvitation(w http.ResponseWriter, r *http.Request, p *prin
 	writeJSONv1(w, http.StatusOK, map[string]string{"tenantId": i.TenantID, "role": i.Role})
 }
 
-// disableLinks stops the links made by somebody who may no longer invite; the team sees that they
-// need a new one. An empty tenantID means every organization.
+// disableLinks stops the links made by somebody who is no owner or admin any more; the team sees that
+// they need a new one. An empty tenantID means every organization, whatever the role.
 func disableLinks(ctx context.Context, q database.Querier, userID, tenantID string) error {
 	_, err := q.Exec(ctx, `
 		UPDATE invitations SET token_hash = NULL, expires_at = NULL
-		WHERE invited_by = $1 AND ($2 = '' OR tenant_id::text = $2)`, userID, tenantID)
+		WHERE invited_by = $1 AND ($2 = '' OR tenant_id::text = $2 AND NOT EXISTS (
+		  SELECT 1 FROM tenant_members m WHERE m.tenant_id = invitations.tenant_id AND m.user_id = $1 AND m.role IN ('owner', 'admin')))`,
+		userID, tenantID)
 	return err
 }
 

@@ -81,6 +81,7 @@ export function pageParams(url: URL): { page: number; size: number } {
   let page = parseInt(url.searchParams.get('page') ?? '', 10)
   let size = parseInt(url.searchParams.get('pageSize') ?? '', 10)
   if (!(page >= 1)) page = 1
+  page = Math.min(page, 1_000_000)
   if (!(size >= 1 && size <= 100)) size = 20
   return { page, size }
 }
@@ -88,6 +89,16 @@ export function pageParams(url: URL): { page: number; size: number } {
 export function paginated<T>(data: T[], total: number, page: number, size: number) {
   const totalPages = Math.ceil(total / size)
   return { data, total, page, pageSize: size, totalPages, hasMore: page < totalPages }
+}
+
+/** People and organizations. */
+const MAX_NAME = 100
+export const cutName = (s: string, max = MAX_NAME): string => [...s].slice(0, max).join('')
+
+/** What is wrong with a name, or null. */
+export function nameProblem(name: string, what = 'name'): string[] | null {
+  if (!name) return [`${what} is required`]
+  return [...name].length > MAX_NAME ? [`${what} must be at most ${MAX_NAME} characters`] : null
 }
 
 export const clientIP = (req: Request): string | null => req.headers.get('CF-Connecting-IP')
@@ -263,13 +274,14 @@ async function totpAt(secret: string, counter: number): Promise<string> {
   return code.toString().padStart(6, '0')
 }
 
-export async function validateTOTP(secret: string, code: string): Promise<boolean> {
-  if (!/^\d{6}$/.test(code)) return false
+/** The time step a code belongs to, or null when it is wrong. */
+export async function totpStep(secret: string, code: string): Promise<number | null> {
+  if (!/^\d{6}$/.test(code)) return null
   const step = Math.floor(Date.now() / 30000)
-  for (const d of [-1, 0, 1]) {
-    if (safeEqual(await totpAt(secret, step + d), code)) return true
+  for (const d of [1, 0, -1]) {
+    if (safeEqual(await totpAt(secret, step + d), code)) return step + d
   }
-  return false
+  return null
 }
 
 export function otpauthURL(secret: string, account: string, issuer = 'CloudHive'): string {

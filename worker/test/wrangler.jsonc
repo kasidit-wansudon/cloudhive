@@ -9,6 +9,7 @@
   ],
   "vars": {
     "BILLING_PROVIDER": "local",
+    "FIREBASE_PROJECT_ID": "test-project",
     "GITHUB_CLIENT_ID": "test",
     "GITHUB_CLIENT_SECRET": "test",
     "JWT_ACCESS_SECRET": "test-access-secret-only-for-local-tests",

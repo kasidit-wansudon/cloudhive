@@ -8,7 +8,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1" // #nosec G505 -- TOTP (RFC 6238) uses HMAC-SHA1
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -219,6 +224,19 @@ func (a *testAPI) wantInvitations(owner testUser, want ...string) {
 	}
 }
 
+// appCode is the code an authenticator app shows now.
+func appCode(t *testing.T, secret string) string {
+	t.Helper()
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha1.New, key)
+	_ = binary.Write(mac, binary.BigEndian, time.Now().Unix()/30)
+	h := mac.Sum(nil)
+	return fmt.Sprintf("%06d", binary.BigEndian.Uint32(h[h[19]&15:])&0x7fffffff%1_000_000)
+}
+
 func (a *testAPI) wantMembers(owner testUser, want int) {
 	a.t.Helper()
 	if got := len(a.call("GET", "/tenants/"+owner.tenant+"/members", owner.token, nil).list); got != want {
@@ -260,9 +278,93 @@ func TestV1(t *testing.T) {
 		}
 		first := refresh(u.refresh)
 		a.want(first, 200, "")
+		a.sql(`UPDATE refresh_tokens SET revoked_at = NOW() - INTERVAL '20 seconds' WHERE user_id = $1 AND revoked`, u.id)
 		a.want(refresh(u.refresh), 401, "UNAUTHORIZED")
 		next, _ := first.body["refreshToken"].(string)
 		a.want(refresh(next), 401, "UNAUTHORIZED") // reuse ends the whole session
+	})
+
+	run("a refresh whose answer got lost can be repeated at once, but not after signing out", func() {
+		u := a.register("")
+		refresh := func(token string) response {
+			return a.call("POST", "/auth/refresh", "", map[string]string{"refreshToken": token})
+		}
+		answers := make([]response, 3)
+		var wg sync.WaitGroup
+		for i := range answers {
+			wg.Go(func() { answers[i] = refresh(u.refresh) })
+		}
+		wg.Wait()
+		for _, r := range answers {
+			a.want(r, 200, "")
+			a.want(refresh(r.body["refreshToken"].(string)), 200, "")
+		}
+		a.want(a.call("POST", "/auth/logout", answers[0].body["accessToken"].(string), nil), 204, "")
+		a.want(refresh(u.refresh), 401, "UNAUTHORIZED")
+		a.want(refresh(answers[1].body["refreshToken"].(string)), 401, "UNAUTHORIZED")
+		a.want(a.call("GET", "/auth/me", u.token, nil), 401, "UNAUTHORIZED")
+	})
+
+	login := func(u testUser, password, code string) response {
+		return a.call("POST", "/auth/login", "", map[string]string{"email": u.email, "password": password, "mfaCode": code})
+	}
+
+	run("after ten wrong passwords the right one has to wait", func() {
+		u := a.register("")
+		for range 4 {
+			a.want(login(u, "wrong password", ""), 401, "INVALID_CREDENTIALS")
+		}
+		a.want(login(u, testPassword, ""), 200, "") // starts the count again
+		for range 10 {
+			a.want(login(u, "wrong password", ""), 401, "INVALID_CREDENTIALS")
+		}
+		a.want(login(u, testPassword, ""), 429, "TOO_MANY_ATTEMPTS")
+		a.want(login(a.register(""), testPassword, ""), 200, "")
+		a.sql(`UPDATE attempts SET expires_at = NOW()`)
+		a.want(login(u, testPassword, ""), 200, "")
+	})
+
+	run("a two-factor code works once; recovery codes also switch it off", func() {
+		u := a.register("")
+		setup := a.call("POST", "/auth/mfa/setup", u.token, nil)
+		a.want(setup, 200, "")
+		secret := setup.body["secret"].(string)
+		recovery := setup.body["recoveryCodes"].([]any)
+		code := func() string { return appCode(a.t, secret) }
+		a.want(a.call("POST", "/auth/mfa/verify", u.token, map[string]string{"code": code()}), 200, "")
+		a.want(login(u, testPassword, ""), 401, "MFA_REQUIRED")
+		used := code()
+		a.want(login(u, testPassword, used), 200, "")
+		a.want(login(u, testPassword, used), 401, "MFA_INVALID")
+		a.want(login(u, testPassword, recovery[0].(string)), 200, "")
+		a.want(login(u, testPassword, recovery[0].(string)), 401, "MFA_INVALID")
+		for range 9 { // the used recovery code was the first wrong one
+			a.want(login(u, testPassword, "no code"), 401, "MFA_INVALID")
+		}
+		a.want(login(u, testPassword, recovery[1].(string)), 429, "TOO_MANY_ATTEMPTS")
+		a.sql(`UPDATE attempts SET expires_at = NOW()`)
+		disable := func(code any) response {
+			return a.call("POST", "/auth/mfa/disable", u.token, map[string]any{"code": code})
+		}
+		a.want(disable(recovery[0]), 400, "MFA_INVALID")
+		a.want(disable(recovery[1]), 204, "")
+		a.want(login(u, testPassword, ""), 200, "")
+	})
+
+	run("changing the password ends every other session at once and goes on in this one", func() {
+		u := a.register("")
+		elsewhere := login(u, testPassword, "").body["tokens"].(map[string]any)
+		change := func(current string) response {
+			return a.call("PUT", "/auth/password", u.token, map[string]string{"currentPassword": current, "newPassword": "another good password"})
+		}
+		a.want(change("wrong password"), 400, "INVALID_PASSWORD")
+		changed := change(testPassword)
+		a.want(changed, 200, "")
+		a.want(a.call("GET", "/auth/me", u.token, nil), 401, "UNAUTHORIZED")
+		a.want(a.call("GET", "/auth/me", elsewhere["accessToken"].(string), nil), 401, "UNAUTHORIZED")
+		a.want(a.call("POST", "/auth/refresh", "", map[string]any{"refreshToken": elsewhere["refreshToken"]}), 401, "UNAUTHORIZED")
+		a.want(a.call("GET", "/auth/me", changed.body["accessToken"].(string), nil), 200, "")
+		a.want(a.call("POST", "/auth/refresh", "", map[string]any{"refreshToken": changed.body["refreshToken"]}), 200, "")
 	})
 
 	run("signing out ends the session", func() {
@@ -303,6 +405,35 @@ func TestV1(t *testing.T) {
 		a.want(a.call("DELETE", org+"/members/"+viewer.id, viewer.token, nil), 204, "")
 	})
 
+	run("of two owners who leave at the same moment, one stays", func() {
+		steps := []func(u testUser, org string) response{
+			func(u testUser, org string) response {
+				return a.call("PUT", org+"/members/"+u.id, u.token, map[string]string{"role": "member"})
+			},
+			func(u testUser, org string) response { return a.call("DELETE", org+"/members/"+u.id, u.token, nil) },
+			func(u testUser, _ string) response { return a.call("DELETE", "/auth/account", u.token, nil) },
+		}
+		for _, step := range steps {
+			for range 10 {
+				owners, guest := []testUser{a.register(""), a.register("")}, a.register("")
+				a.join(owners[0], owners[1], "admin")
+				a.join(owners[0], guest, "member")
+				org := "/tenants/" + owners[0].tenant
+				a.want(a.call("PUT", org+"/members/"+owners[1].id, owners[0].token, map[string]string{"role": "owner"}), 204, "")
+				codes := make([]int, 2)
+				var wg sync.WaitGroup
+				for i, u := range owners {
+					wg.Go(func() { codes[i] = step(u, org).status })
+				}
+				wg.Wait()
+				slices.Sort(codes)
+				if !slices.Equal(codes, []int{204, 409}) {
+					a.t.Errorf("answers %v, want 204 and 409", codes)
+				}
+			}
+		}
+	})
+
 	run("a new user counts as active", func() {
 		u := a.register("")
 		r := a.call("GET", "/dashboard", u.token, nil)
@@ -324,6 +455,71 @@ func TestV1(t *testing.T) {
 		a.want(invite(4), 201, "") // a new link for the same address takes no other seat
 		a.want(a.call("POST", "/billing/subscribe", owner.token, map[string]string{"planId": "starter"}), 200, "")
 		a.want(invite(5), 201, "")
+	})
+
+	run("a canceled plan ends with its period, the others renew", func() {
+		owner := a.register("")
+		over := func(canceled bool) {
+			a.sql(`UPDATE subscriptions SET created_at = '2026-01-31T10:00:00Z', current_period_start = '2026-01-31T10:00:00Z',
+				current_period_end = '2026-02-28T10:00:00Z', cancel_at_period_end = $2 WHERE tenant_id = $1`, owner.tenant, canceled)
+		}
+		get := func(path string) response { return a.call("GET", path, owner.token, nil) }
+		a.want(a.call("POST", "/billing/subscribe", owner.token, map[string]string{"planId": "pro"}), 200, "")
+
+		over(false)
+		sub := get("/billing/subscription")
+		start, _ := time.Parse(time.RFC3339, sub.body["currentPeriodStart"].(string))
+		end, _ := time.Parse(time.RFC3339, sub.body["currentPeriodEnd"].(string))
+		if now := time.Now(); sub.body["planId"] != "pro" || start.After(now) || !end.After(now) {
+			a.t.Errorf("subscription = %v", sub.body)
+		}
+
+		for range 5 {
+			a.join(owner, a.register(""), "member")
+		}
+		over(true)
+		a.want(a.invite(owner, owner.tenant, "late-guest@example.com", "member"), 402, "SEAT_LIMIT")
+		if sub := get("/billing/subscription"); sub.status != 200 || sub.body != nil {
+			a.t.Errorf("subscription = %v, want none", sub.body)
+		}
+		if plan := get("/tenants/" + owner.tenant).body["plan"]; plan != "free" {
+			a.t.Errorf("plan = %v, want free", plan)
+		}
+		a.want(a.call("POST", "/billing/subscription/resume", owner.token, nil), 404, "NO_SUBSCRIPTION")
+	})
+
+	run("names, settings and the audit log have a limit", func() {
+		u := a.register("")
+		long := strings.Repeat("ก", 101)
+		put := func(body any) response { return a.call("PUT", "/tenants/"+u.tenant, u.token, body) }
+		for _, r := range []response{
+			a.call("PUT", "/auth/profile", u.token, map[string]string{"name": long}),
+			a.call("POST", "/tenants", u.token, map[string]string{"name": long, "slug": "long-name"}),
+			put(map[string]string{"name": long}),
+			put(map[string]any{"settings": map[string]string{"text": strings.Repeat("x", 5000)}}),
+			put(map[string]string{"logoUrl": "javascript:alert(1)"}),
+		} {
+			a.want(r, 422, "VALIDATION_ERROR")
+		}
+		a.want(put(map[string]any{"name": long[len("ก"):], "settings": map[string]string{"text": strings.Repeat("x", 3000)}}), 200, "")
+		a.want(put(map[string]any{"settings": map[string]string{"more": strings.Repeat("x", 3000)}}), 422, "VALIDATION_ERROR")
+	})
+
+	run("the list of organizations: search, status and plan", func() {
+		boss, other := a.register(""), a.register("")
+		a.sql(`UPDATE users SET is_platform_admin = TRUE WHERE id = $1`, boss.id)
+		a.want(a.call("PUT", "/tenants/"+other.tenant, other.token, map[string]string{"name": "Exactly 100%_ coffee"}), 200, "")
+		a.want(a.call("POST", "/billing/subscribe", other.token, map[string]string{"planId": "enterprise"}), 200, "")
+		for query, want := range map[string]float64{
+			"search=100%25_": 1, "search=100%25x": 0, "plan=enterprise": 1, "plan=enterprise&status=suspended": 0,
+		} {
+			r := a.call("GET", "/tenants?"+query, boss.token, nil)
+			a.want(r, 200, "")
+			if r.body["total"] != want {
+				a.t.Errorf("%s finds %v, want %v", query, r.body["total"], want)
+			}
+		}
+		a.want(a.call("GET", "/tenants?page=99999999999999999999", boss.token, nil), 200, "")
 	})
 
 	run("an invitation is a link that works once", func() {

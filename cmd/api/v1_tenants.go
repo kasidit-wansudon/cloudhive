@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/kasidit-wansudon/cloudhive/internal/pkg/database"
 )
 
 type tenantJSON struct {
@@ -87,14 +89,25 @@ func (a *v1API) tenantAccess(w http.ResponseWriter, r *http.Request, p *principa
 
 func (a *v1API) listTenants(w http.ResponseWriter, r *http.Request, p *principal) {
 	page, size := pageParams(r)
-	search := "%" + strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search"))) + "%"
-	where := ` WHERE (LOWER(t.name) LIKE $1 OR t.slug LIKE $1)`
-	args := []any{search}
+	param := func(name string) string { return strings.TrimSpace(r.URL.Query().Get(name)) }
+	// strpos, not LIKE: % and _ would match anything.
+	where := ` WHERE (strpos(LOWER(t.name), $1) > 0 OR strpos(t.slug, $1) > 0)`
+	args := []any{strings.ToLower(param("search"))}
+	for _, column := range []string{"status", "plan"} {
+		if v := param(column); v != "" {
+			args = append(args, v)
+			where += ` AND t.` + column + ` = $` + itoa(len(args))
+		}
+	}
 	if !p.IsPlatformAdmin {
-		where += ` AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id = $2)`
 		args = append(args, p.UserID)
+		where += ` AND EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id = $` + itoa(len(args)) + `)`
 	}
 	ctx := r.Context()
+	if err := a.settlePlans(ctx, ""); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	var total int
 	if err := a.db.QueryRow(ctx, `SELECT COUNT(*) FROM tenants t`+where, args...).Scan(&total); err != nil {
 		a.internal(w, r, err)
@@ -129,6 +142,10 @@ func (a *v1API) getTenant(w http.ResponseWriter, r *http.Request, p *principal) 
 	if !ok {
 		return
 	}
+	if err := a.settlePlans(r.Context(), id); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	a.writeTenant(w, r, id, http.StatusOK)
 }
 
@@ -156,8 +173,8 @@ func (a *v1API) createTenant(w http.ResponseWriter, r *http.Request, p *principa
 	in.Name = strings.TrimSpace(in.Name)
 	in.Slug = strings.ToLower(strings.TrimSpace(in.Slug))
 	errs := map[string][]string{}
-	if in.Name == "" {
-		errs["name"] = []string{"name is required"}
+	if bad := nameProblem(in.Name, "name"); bad != nil {
+		errs["name"] = bad
 	}
 	if !slugRe.MatchString(in.Slug) {
 		errs["slug"] = []string{"slug must be 3-50 chars: lowercase letters, digits, dashes"}
@@ -195,6 +212,8 @@ func (a *v1API) createTenant(w http.ResponseWriter, r *http.Request, p *principa
 	a.writeTenant(w, r, id, http.StatusCreated)
 }
 
+const maxSettings = 4096 // characters of JSON
+
 func (a *v1API) updateTenant(w http.ResponseWriter, r *http.Request, p *principal) {
 	id, _, ok := a.tenantAccess(w, r, p, "owner", "admin")
 	if !ok {
@@ -208,18 +227,6 @@ func (a *v1API) updateTenant(w http.ResponseWriter, r *http.Request, p *principa
 	if !decodeBody(w, r, &in) {
 		return
 	}
-	ctx := r.Context()
-	if in.Name != nil {
-		name := strings.TrimSpace(*in.Name)
-		if name == "" {
-			writeValidation(w, map[string][]string{"name": {"name is required"}})
-			return
-		}
-		if _, err := a.db.Exec(ctx, `UPDATE tenants SET name = $2 WHERE id = $1`, id, name); err != nil {
-			a.internal(w, r, err)
-			return
-		}
-	}
 	patch := map[string]any{}
 	for k, v := range in.Settings {
 		patch[k] = v
@@ -227,9 +234,34 @@ func (a *v1API) updateTenant(w http.ResponseWriter, r *http.Request, p *principa
 	if in.LogoURL != nil {
 		patch["logoUrl"] = *in.LogoURL
 	}
+	settings, _ := json.Marshal(patch)
+	if logo, _ := patch["logoUrl"].(string); logo != "" && (len(logo) > 500 || !strings.HasPrefix(strings.ToLower(logo), "https://")) {
+		writeValidation(w, map[string][]string{"logoUrl": {"logo address must start with https:// and have at most 500 characters"}})
+		return
+	}
+	ctx := r.Context()
+	var size int
+	if err := a.db.QueryRow(ctx, `SELECT length((settings || $2::jsonb)::text) FROM tenants WHERE id = $1`, id, settings).Scan(&size); err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	if size > maxSettings || len(settings) > maxSettings {
+		writeValidation(w, map[string][]string{"settings": {"settings must be at most " + itoa(maxSettings) + " characters"}})
+		return
+	}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if bad := nameProblem(name, "name"); bad != nil {
+			writeValidation(w, map[string][]string{"name": bad})
+			return
+		}
+		if _, err := a.db.Exec(ctx, `UPDATE tenants SET name = $2 WHERE id = $1`, id, name); err != nil {
+			a.internal(w, r, err)
+			return
+		}
+	}
 	if len(patch) > 0 {
-		b, _ := json.Marshal(patch)
-		if _, err := a.db.Exec(ctx, `UPDATE tenants SET settings = settings || $2::jsonb WHERE id = $1`, id, b); err != nil {
+		if _, err := a.db.Exec(ctx, `UPDATE tenants SET settings = settings || $2::jsonb WHERE id = $1`, id, settings); err != nil {
 			a.internal(w, r, err)
 			return
 		}
@@ -329,11 +361,47 @@ func (a *v1API) listMembers(w http.ResponseWriter, r *http.Request, p *principal
 	writeJSONv1(w, http.StatusOK, list)
 }
 
-// ownerCount returns how many owners a tenant has.
-func (a *v1API) ownerCount(ctx context.Context, tenantID string) (int, error) {
-	var n int
-	err := a.db.QueryRow(ctx, `SELECT COUNT(*) FROM current_members WHERE tenant_id = $1 AND role = 'owner'`, tenantID).Scan(&n)
-	return n, err
+var (
+	errMemberGone = errors.New("member not found")
+	errLastOwner  = errors.New("a tenant must keep at least one owner")
+)
+
+// changeMember changes or removes a member and stops the links of somebody who may no longer invite.
+// The lock on the tenant makes sure that of two owners who step down at the same moment, one stays.
+func (a *v1API) changeMember(ctx context.Context, tenantID, userID string, staysOwner bool, change string, args ...any) error {
+	return database.WithTx(ctx, a.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE`, tenantID); err != nil {
+			return err
+		}
+		var owner, otherOwner bool
+		err := tx.QueryRow(ctx, `
+			SELECT m.role = 'owner', EXISTS (SELECT 1 FROM current_members o WHERE o.tenant_id = $1 AND o.role = 'owner' AND o.user_id <> $2)
+			FROM current_members m WHERE m.tenant_id = $1 AND m.user_id = $2`, tenantID, userID).Scan(&owner, &otherOwner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errMemberGone
+		}
+		if err != nil {
+			return err
+		}
+		if owner && !staysOwner && !otherOwner {
+			return errLastOwner
+		}
+		if _, err := tx.Exec(ctx, change, append([]any{tenantID, userID}, args...)...); err != nil {
+			return err
+		}
+		return disableLinks(ctx, tx, userID, tenantID)
+	})
+}
+
+func (a *v1API) writeChangeError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errMemberGone):
+		writeErr(w, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, errLastOwner):
+		writeErr(w, http.StatusConflict, "LAST_OWNER", err.Error())
+	default:
+		a.internal(w, r, err)
+	}
 }
 
 func (a *v1API) updateMemberRole(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -363,21 +431,10 @@ func (a *v1API) updateMemberRole(w http.ResponseWriter, r *http.Request, p *prin
 		writeErr(w, http.StatusForbidden, "FORBIDDEN", "only an owner can change ownership")
 		return
 	}
-	if current == "owner" && in.Role != "owner" {
-		if n, err := a.ownerCount(ctx, id); err != nil || n <= 1 {
-			writeErr(w, http.StatusConflict, "LAST_OWNER", "a tenant must keep at least one owner")
-			return
-		}
-	}
-	if _, err := a.db.Exec(ctx, `UPDATE tenant_members SET role = $3 WHERE tenant_id = $1 AND user_id = $2`, id, target, in.Role); err != nil {
-		a.internal(w, r, err)
+	if err := a.changeMember(ctx, id, target, in.Role == "owner",
+		`UPDATE tenant_members SET role = $3 WHERE tenant_id = $1 AND user_id = $2`, in.Role); err != nil {
+		a.writeChangeError(w, r, err)
 		return
-	}
-	if in.Role != "owner" && in.Role != "admin" {
-		if err := disableLinks(ctx, a.db, target, id); err != nil {
-			a.internal(w, r, err)
-			return
-		}
 	}
 	a.audit(ctx, r, id, p.UserID, "member.role_changed", "tenant_member", target, in)
 	w.WriteHeader(http.StatusNoContent)
@@ -400,22 +457,13 @@ func (a *v1API) removeMember(w http.ResponseWriter, r *http.Request, p *principa
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "member not found")
 		return
 	}
-	if current == "owner" {
-		if callerRole != "owner" && !p.IsPlatformAdmin {
-			writeErr(w, http.StatusForbidden, "FORBIDDEN", "only an owner can remove an owner")
-			return
-		}
-		if n, err := a.ownerCount(ctx, id); err != nil || n <= 1 {
-			writeErr(w, http.StatusConflict, "LAST_OWNER", "a tenant must keep at least one owner")
-			return
-		}
-	}
-	if _, err := a.db.Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`, id, target); err != nil {
-		a.internal(w, r, err)
+	if current == "owner" && callerRole != "owner" && !p.IsPlatformAdmin {
+		writeErr(w, http.StatusForbidden, "FORBIDDEN", "only an owner can remove an owner")
 		return
 	}
-	if err := disableLinks(ctx, a.db, target, id); err != nil {
-		a.internal(w, r, err)
+	if err := a.changeMember(ctx, id, target, false,
+		`DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`); err != nil {
+		a.writeChangeError(w, r, err)
 		return
 	}
 	a.audit(ctx, r, id, p.UserID, "member.removed", "tenant_member", target, nil)

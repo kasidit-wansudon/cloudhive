@@ -5,7 +5,7 @@
 
 import { body, fail, json, noContent, now, randomHex, sha256, str, validEmail, validation } from './lib'
 import { type Ctx, auditStmt, db, memberRole } from './core'
-import { findPlan } from './billing'
+import { findPlan, settlePlans } from './billing'
 import { ROLES, tenantAccess } from './tenants'
 
 const TTL = 7 * 24 * 3600 * 1000
@@ -37,6 +37,7 @@ export async function inviteMember(c: Ctx) {
   if (!ROLES.has(role) || role === 'owner') errs.role = ['role must be admin, member or viewer']
   if (Object.keys(errs).length) validation(errs)
 
+  await settlePlans(c, id)
   const ts = now()
   const t = await db(c)
     .prepare(
@@ -139,6 +140,7 @@ export async function lookupInvitation(c: Ctx) {
 
 /** POST /invitations/accept {token}: the signed-in user joins; the link stops working. */
 export async function acceptInvitation(c: Ctx) {
+  await settlePlans(c)
   const i = await openInvitation(c)
   if (await memberRole(c, i.tenant_id, c.p.userId)) fail(409, 'ALREADY_MEMBER', 'you are already a member of this organization')
   const max = maxUsers(i.plan)
@@ -167,11 +169,14 @@ export async function acceptInvitation(c: Ctx) {
   return json({ tenantId: i.tenant_id, role: i.role })
 }
 
-/** Links made by somebody who may no longer invite stop working; the team sees that they need a new one. */
-export const disableLinks = (c: Ctx, userId: string, tenantId?: string): D1PreparedStatement =>
+/** Links made by somebody who is no owner or admin any more stop working; the team sees that they need a new one. */
+export const disableLinks = (c: Ctx, userId: string, tenantId: string): D1PreparedStatement =>
   db(c)
-    .prepare('UPDATE invitations SET token_hash = NULL, expires_at = NULL WHERE invited_by = ?1 AND (?2 IS NULL OR tenant_id = ?2)')
-    .bind(userId, tenantId ?? null)
+    .prepare(
+      `UPDATE invitations SET token_hash = NULL, expires_at = NULL WHERE invited_by = ?1 AND tenant_id = ?2
+         AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = ?2 AND m.user_id = ?1 AND m.role IN ('owner', 'admin'))`,
+    )
+    .bind(userId, tenantId)
 
 /**
  * Turns the memberships of an account made by an old invitation into invitations without a link.

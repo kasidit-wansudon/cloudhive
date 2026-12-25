@@ -1,6 +1,6 @@
 import { fail, json } from './lib'
 import { type Ctx, type UserRow, db, userJSON, userSelect } from './core'
-import { PLANS, currentSubscription, findPlan, isYearly, requireTenant } from './billing'
+import { PLANS, currentSubscription, findPlan, isYearly, requireTenant, settlePlans } from './billing'
 import { tenantJSON, tenantSelect } from './tenants'
 
 const DAY = 24 * 3600 * 1000
@@ -38,7 +38,7 @@ function activityText(action: string, resourceId: string, v: Record<string, unkn
 }
 
 export async function tenantDashboard(c: Ctx) {
-  const tenantId = requireTenant(c)
+  const tenantId = await requireTenant(c)
   const since = new Date(Date.now() - 30 * DAY).toISOString()
   const [stats, activity] = await db(c).batch<Record<string, unknown>>([
     db(c)
@@ -120,6 +120,7 @@ function mrrAt(subs: SubSnap[], at: string): { cents: number; tenants: Set<strin
 
 export async function adminStats(c: Ctx) {
   requirePlatformAdmin(c)
+  await settlePlans(c)
   const nowIso = new Date().toISOString()
   const monthAgo = new Date(Date.now() - 30 * DAY).toISOString()
   const t0 = Date.now()

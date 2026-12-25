@@ -3,9 +3,10 @@
 // Callback URL to register with each provider: https://<host>/api/v1/auth/oauth/<provider>/callback
 
 import { type JWTPayload, createRemoteJWKSet, jwtVerify } from 'jose'
-import { type Env, b64urlDecode, body, fail, json, now, randomHex, safeEqual, splitName, str, validateTOTP } from './lib'
+import { type Env, b64urlDecode, body, cutName, fail, json, now, randomHex, safeEqual, splitName, str } from './lib'
 import { type Ctx, audit, db, defaultTenant, issueTokens, loadUser } from './core'
 import { mayLink } from './link'
+import { enabledMfa, useSecondFactor } from './mfa'
 
 interface Profile {
   id: string
@@ -85,6 +86,8 @@ const PROVIDERS: Record<string, Provider> = {
   },
 }
 
+const findProvider = (name: string): Provider | undefined => (Object.hasOwn(PROVIDERS, name) ? PROVIDERS[name] : undefined)
+
 const STATE_COOKIE = 'ch_oauth_state'
 const COOKIE_PATH = '/api/v1/auth/oauth'
 
@@ -111,7 +114,7 @@ function cookie(req: Request, name: string): string {
 
 /** GET /auth/oauth/{provider}: sends the browser to the provider's consent screen. */
 export async function oauthStart(c: Ctx): Promise<Response> {
-  const p = PROVIDERS[c.params.provider]
+  const p = findProvider(c.params.provider)
   if (!p) return toLogin('unknown_provider')
   const [id, secret] = p.creds(c.env)
   if (!id || !secret) return toLogin('not_configured')
@@ -128,7 +131,7 @@ export async function oauthStart(c: Ctx): Promise<Response> {
 /** GET /auth/oauth/{provider}/callback: signs the user in (creating the account if needed). */
 export async function oauthCallback(c: Ctx): Promise<Response> {
   const provider = c.params.provider
-  const p = PROVIDERS[provider]
+  const p = findProvider(provider)
   if (!p) return toLogin('unknown_provider')
   const [id, secret] = p.creds(c.env)
   if (!id || !secret) return toLogin('not_configured')
@@ -197,7 +200,7 @@ async function resolveUser(c: Ctx, provider: string, prof: Profile): Promise<str
   const link = (userId: string) =>
     db(c).prepare('INSERT INTO oauth_accounts (provider, provider_user_id, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)')
       .bind(provider, prof.id, userId, email, ts)
-  const [first, last] = splitName(prof.name || email.split('@')[0])
+  const [first, last] = splitName(cutName(prof.name || email.split('@')[0]))
 
   const existing = await db(c)
     .prepare('SELECT id, status, email_verified FROM users WHERE email = ?')
@@ -227,7 +230,7 @@ async function resolveUser(c: Ctx, provider: string, prof: Profile): Promise<str
           .bind(userId, email, first, last, prof.emailVerified ? 1 : 0, ts, ts),
     link(userId),
     db(c).prepare('INSERT INTO tenants (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .bind(tenantId, `${first || 'My'}'s workspace`, slug, ts, ts),
+      .bind(tenantId, `${cutName(first || 'My', 80)}'s workspace`, slug, ts, ts),
     db(c).prepare(`INSERT INTO tenant_members (tenant_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`).bind(tenantId, userId, ts),
   ])
   await audit(c, tenantId, userId, 'user.registered', 'user', userId, { provider })
@@ -273,11 +276,11 @@ export async function firebaseLogin(c: Ctx): Promise<Response> {
   const u = await db(c).prepare('SELECT status FROM users WHERE id = ?').bind(userId!).first<{ status: string }>()
   if (u?.status !== 'active') fail(403, 'ACCOUNT_DISABLED', 'this account is disabled')
   // Same second factor as password login.
-  const mfa = await db(c).prepare('SELECT secret FROM mfa_secrets WHERE user_id = ? AND verified = 1').bind(userId!).first<{ secret: string }>()
+  const mfa = await enabledMfa(c, userId!)
   if (mfa) {
     const code = str(b.mfaCode).trim()
     if (!code) fail(401, 'MFA_REQUIRED', 'enter the code from your authenticator app')
-    if (!(await validateTOTP(mfa.secret, code))) fail(401, 'MFA_INVALID', 'invalid authentication code')
+    await useSecondFactor(c, userId!, mfa, code, 401)
   }
 
   await db(c).prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now(), userId!).run()

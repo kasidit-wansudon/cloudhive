@@ -99,23 +99,30 @@ func (s *Service) ValidateCode(secret, code string) bool {
 // ValidateCodeAtTime is like ValidateCode but uses an explicit timestamp.
 // Useful for testing.
 func (s *Service) ValidateCodeAtTime(secret, code string, t time.Time) bool {
+	_, ok := s.CodeStep(secret, code, t)
+	return ok
+}
+
+// CodeStep returns the time step a code belongs to. Callers that remember the last step they
+// accepted can refuse a code that is used a second time.
+func (s *Service) CodeStep(secret, code string, t time.Time) (step int64, ok bool) {
 	if len(code) != s.digits {
-		return false
+		return 0, false
 	}
 
 	secretBytes, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(secret))
 	if err != nil {
-		return false
+		return 0, false
 	}
 
 	counter := t.Unix() / int64(s.period)
-	for i := -s.skew; i <= s.skew; i++ {
-		expected := generateTOTP(secretBytes, counter+int64(i), s.digits)
-		if subtleEqual(expected, code) {
-			return true
+	for i := s.skew; i >= -s.skew; i-- {
+		step := counter + int64(i)
+		if subtleEqual(generateTOTP(secretBytes, step, s.digits), code) {
+			return step, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // GenerateBackupCodes creates the specified number of single-use recovery codes.
