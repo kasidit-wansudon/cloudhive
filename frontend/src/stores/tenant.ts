@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { Tenant, TenantMember } from '@/types'
 import { tenantsApi } from '@/api/tenants'
+import { setRequestTenant } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 
 const CURRENT_TENANT_KEY = 'cloudhive_current_tenant'
 
@@ -10,6 +12,7 @@ export const useTenantStore = defineStore('tenant', () => {
   const currentTenant = ref<Tenant | null>(null)
   const members = ref<TenantMember[]>([])
   const loading = ref(false)
+  const loaded = ref(false)
   const membersLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -17,30 +20,39 @@ export const useTenantStore = defineStore('tenant', () => {
   const memberCount = computed(() => members.value.length)
   const isTrialing = computed(() => currentTenant.value?.status === 'trial')
 
+  function select(tenant: Tenant | null) {
+    currentTenant.value = tenant
+    members.value = []
+    setRequestTenant(tenant?.id ?? '')
+    if (tenant) localStorage.setItem(CURRENT_TENANT_KEY, tenant.id)
+    else localStorage.removeItem(CURRENT_TENANT_KEY)
+  }
+
+  /** Loads the organizations of the signed-in user and picks the current one. */
   async function fetchTenants() {
+    const { user, isAdmin } = useAuthStore()
     loading.value = true
     try {
-      const response = await tenantsApi.list({ pageSize: 100 })
-      tenants.value = response.data
+      // For platform admins the list holds every organization, not just their own.
+      if (isAdmin) tenants.value = user?.tenantId ? [await tenantsApi.get(user.tenantId)] : []
+      else tenants.value = (await tenantsApi.list({ pageSize: 100 })).data
 
-      const storedId = localStorage.getItem(CURRENT_TENANT_KEY)
-      if (storedId) {
-        const stored = tenants.value.find((t) => t.id === storedId)
-        if (stored) {
-          currentTenant.value = stored
-          return
-        }
-      }
-      if (tenants.value.length > 0 && !currentTenant.value) {
-        currentTenant.value = tenants.value[0]
-        localStorage.setItem(CURRENT_TENANT_KEY, tenants.value[0].id)
-      }
+      const find = (id?: string | null) => tenants.value.find((t) => t.id === id)
+      select(find(localStorage.getItem(CURRENT_TENANT_KEY)) ?? find(user?.tenantId) ?? tenants.value[0] ?? null)
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       error.value = apiErr.message || 'Failed to fetch tenants'
     } finally {
       loading.value = false
+      loaded.value = true
     }
+  }
+
+  /** Forgets everything when the user signs out. */
+  function reset() {
+    tenants.value = []
+    select(null)
+    loaded.value = false
   }
 
   async function fetchTenant(tenantId: string) {
@@ -57,11 +69,7 @@ export const useTenantStore = defineStore('tenant', () => {
 
   async function switchTenant(tenantId: string) {
     const tenant = tenants.value.find((t) => t.id === tenantId)
-    if (tenant) {
-      currentTenant.value = tenant
-      localStorage.setItem(CURRENT_TENANT_KEY, tenantId)
-      await fetchMembers()
-    }
+    if (tenant) select(tenant)
   }
 
   async function fetchMembers() {
@@ -83,6 +91,12 @@ export const useTenantStore = defineStore('tenant', () => {
     await fetchMembers()
   }
 
+  async function updateMemberRole(userId: string, role: string) {
+    if (!currentTenant.value) return
+    await tenantsApi.updateMemberRole(currentTenant.value.id, userId, role)
+    await fetchMembers()
+  }
+
   async function removeMember(userId: string) {
     if (!currentTenant.value) return
     await tenantsApi.removeMember(currentTenant.value.id, userId)
@@ -94,6 +108,7 @@ export const useTenantStore = defineStore('tenant', () => {
     currentTenant,
     members,
     loading,
+    loaded,
     membersLoading,
     error,
     currentTenantId,
@@ -104,6 +119,8 @@ export const useTenantStore = defineStore('tenant', () => {
     switchTenant,
     fetchMembers,
     inviteMember,
+    updateMemberRole,
     removeMember,
+    reset,
   }
 })

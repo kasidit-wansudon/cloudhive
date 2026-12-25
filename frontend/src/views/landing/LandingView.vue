@@ -12,13 +12,15 @@ import {
   ChevronRight,
 } from 'lucide-vue-next'
 
+const repo = 'https://github.com/kasidit-wansudon/cloudhive'
+
 const features = [
-  { icon: Users, title: 'Multi-Tenant Architecture', description: 'Isolate data and configurations per tenant with zero-trust boundaries. Full control over user roles and permissions.' },
-  { icon: CreditCard, title: 'Built-in Billing', description: 'Integrated subscription management with Stripe. Usage-based billing, invoicing, and plan management out of the box.' },
-  { icon: Shield, title: 'Enterprise Security', description: 'SSO/SAML support, MFA, audit logs, and compliance-ready infrastructure. SOC 2 and GDPR compliant.' },
-  { icon: BarChart3, title: 'Analytics Dashboard', description: 'Real-time metrics on MRR, churn, user activity, and tenant health. Make data-driven decisions.' },
-  { icon: Zap, title: 'API-First Design', description: 'Comprehensive REST API with SDKs. Webhook support for event-driven architectures. Rate limiting included.' },
-  { icon: Globe, title: 'Global Scale', description: 'Deploy to any region with edge caching. Multi-region database replication and automatic failover.' },
+  { icon: Users, title: 'Organizations and roles', description: 'Every organization sees only its own data. Owners, admins, members and viewers each get their own rights, and people can belong to several organizations.' },
+  { icon: CreditCard, title: 'Plans and billing', description: 'Change, cancel and resume plans, monthly or yearly, with member limits per plan. No payment provider is connected, so nothing is ever charged.' },
+  { icon: Shield, title: 'Sign-in and security', description: 'E-mail and password, Google, GitHub or Microsoft. Two-factor codes with recovery codes, and sessions that end everywhere when you sign out.' },
+  { icon: BarChart3, title: 'Dashboards', description: 'Members, activity and cost for each organization. Platform admins see growth, monthly revenue and churn across all of them.' },
+  { icon: Zap, title: 'One REST API', description: 'The same JSON API is written twice: as a TypeScript Cloudflare Worker, which runs this site, and as a Go server with PostgreSQL.' },
+  { icon: Globe, title: 'Audit log', description: 'Sign-ins, invitations, role and plan changes are recorded with time and person. Platform admins can filter and export them.' },
 ]
 
 const plans = [
@@ -26,36 +28,33 @@ const plans = [
     name: 'Starter',
     price: '$29',
     period: '/month',
-    description: 'Perfect for small teams getting started.',
-    features: ['Up to 25 users', '10 GB storage', '50K API calls/month', 'Email support', 'Basic analytics'],
-    cta: 'Start free trial',
-    popular: false,
+    description: 'For growing teams.',
+    features: ['Up to 25 members'],
+    popular: true,
   },
   {
     name: 'Professional',
     price: '$99',
     period: '/month',
-    description: 'For growing businesses that need more.',
-    features: ['Unlimited users', '100 GB storage', '500K API calls/month', 'Priority support', 'Advanced analytics', 'SSO & SAML', 'Audit logs'],
-    cta: 'Start free trial',
-    popular: true,
+    description: 'For scaling businesses.',
+    features: ['Unlimited members'],
+    popular: false,
   },
   {
     name: 'Enterprise',
     price: '$299',
     period: '/month',
-    description: 'For large organizations with custom needs.',
-    features: ['Everything in Pro', 'Unlimited storage', 'Unlimited API calls', 'Dedicated support', 'Custom integrations', 'SLA guarantee', 'On-premise option'],
-    cta: 'Contact sales',
+    description: 'For large organizations.',
+    features: ['Unlimited members'],
     popular: false,
   },
 ]
 
 const stats = [
-  { value: '10K+', label: 'Active Teams' },
-  { value: '99.99%', label: 'Uptime SLA' },
-  { value: '50M+', label: 'API Calls/Day' },
-  { value: '<50ms', label: 'Avg Latency' },
+  { value: '4', label: 'Roles' },
+  { value: '4', label: 'Plans to try' },
+  { value: '2', label: 'Backends, one API' },
+  { value: '$0', label: 'Ever charged' },
 ]
 </script>
 
@@ -73,7 +72,7 @@ const stats = [
         <div class="hidden items-center gap-8 md:flex">
           <a href="#features" class="text-sm font-medium text-gray-600 transition-colors hover:text-gray-900">Features</a>
           <a href="#pricing" class="text-sm font-medium text-gray-600 transition-colors hover:text-gray-900">Pricing</a>
-          <a href="#" class="text-sm font-medium text-gray-600 transition-colors hover:text-gray-900">Docs</a>
+          <a :href="repo" class="text-sm font-medium text-gray-600 transition-colors hover:text-gray-900">Source</a>
         </div>
         <div class="flex items-center gap-3">
           <RouterLink to="/login" class="text-sm font-medium text-gray-700 transition-colors hover:text-gray-900">Sign in</RouterLink>
@@ -90,18 +89,18 @@ const stats = [
       </div>
       <div class="relative mx-auto max-w-7xl px-6 text-center">
         <div class="mb-6 inline-flex items-center gap-2 rounded-full border border-brand-200 bg-brand-50 px-4 py-1.5 text-sm font-medium text-brand-700">
-          <Zap class="h-3.5 w-3.5" /> Now with SOC 2 compliance
+          <Zap class="h-3.5 w-3.5" /> A working demo, open source
         </div>
-        <h1 class="mx-auto max-w-4xl text-5xl font-bold tracking-tight text-gray-900 sm:text-6xl lg:text-7xl">
+        <h1 class="mx-auto max-w-4xl text-4xl font-bold tracking-tight text-gray-900 sm:text-6xl lg:text-7xl">
           The platform for
           <span class="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">multi-tenant SaaS</span>
         </h1>
         <p class="mx-auto mt-6 max-w-2xl text-lg text-gray-600 sm:text-xl">
-          Build, launch, and scale your SaaS product with built-in multi-tenancy, billing, auth, and analytics. Ship weeks faster with CloudHive.
+          Organizations, roles, plans, sign-in and dashboards: the parts every SaaS product needs, working together in one demo you can try and read.
         </p>
         <div class="mt-10 flex items-center justify-center gap-4">
           <RouterLink to="/register" class="btn-primary px-8 py-3 text-base">
-            Start Building Free <ArrowRight class="ml-2 h-4 w-4" />
+            Try it free <ArrowRight class="ml-2 h-4 w-4" />
           </RouterLink>
           <a href="#features" class="btn-secondary px-8 py-3 text-base">
             See Features <ChevronRight class="ml-1 h-4 w-4" />
@@ -123,9 +122,9 @@ const stats = [
       <div class="mx-auto max-w-7xl px-6">
         <div class="text-center">
           <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Features</p>
-          <h2 class="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">Everything you need to ship SaaS</h2>
+          <h2 class="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">What is in the demo</h2>
           <p class="mx-auto mt-4 max-w-2xl text-lg text-gray-600">
-            From authentication to billing, CloudHive handles the platform complexity so you can focus on your product.
+            Everything listed here works on this site. Create an account and try it.
           </p>
         </div>
 
@@ -150,9 +149,9 @@ const stats = [
       <div class="mx-auto max-w-7xl px-6">
         <div class="text-center">
           <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Pricing</p>
-          <h2 class="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">Simple, transparent pricing</h2>
+          <h2 class="mt-2 text-3xl font-bold text-gray-900 sm:text-4xl">Example plans</h2>
           <p class="mx-auto mt-4 max-w-2xl text-lg text-gray-600">
-            Start free, scale as you grow. All plans include a 14-day free trial with no credit card required.
+            The prices are examples and nothing is charged. You start on the free plan with up to 5 members and can switch at any time.
           </p>
         </div>
 
@@ -165,7 +164,7 @@ const stats = [
           >
             <div v-if="plan.popular" class="absolute -top-4 left-1/2 -translate-x-1/2">
               <span class="inline-flex items-center gap-1 rounded-full bg-brand-600 px-4 py-1 text-sm font-semibold text-white shadow-sm">
-                <Zap class="h-3.5 w-3.5" /> Most Popular
+                <Zap class="h-3.5 w-3.5" /> Recommended
               </span>
             </div>
             <h3 class="text-xl font-bold text-gray-900">{{ plan.name }}</h3>
@@ -185,7 +184,7 @@ const stats = [
               class="mt-8 block w-full rounded-lg py-3 text-center text-sm font-semibold transition-colors"
               :class="plan.popular ? 'bg-brand-600 text-white hover:bg-brand-700' : 'border border-gray-300 text-gray-700 hover:bg-gray-50'"
             >
-              {{ plan.cta }}
+              Try this plan
             </RouterLink>
           </div>
         </div>
@@ -195,16 +194,16 @@ const stats = [
     <!-- CTA Section -->
     <section class="bg-gradient-to-r from-brand-600 via-brand-700 to-accent-700 py-20">
       <div class="mx-auto max-w-4xl px-6 text-center">
-        <h2 class="text-3xl font-bold text-white sm:text-4xl">Ready to build your SaaS?</h2>
+        <h2 class="text-3xl font-bold text-white sm:text-4xl">See how it works</h2>
         <p class="mx-auto mt-4 max-w-xl text-lg text-brand-100">
-          Join thousands of teams who trust CloudHive for their multi-tenant infrastructure. Start building in minutes.
+          Create an organization, invite someone and change a plan. It takes a minute, and you can delete the account afterwards.
         </p>
         <div class="mt-8 flex items-center justify-center gap-4">
           <RouterLink to="/register" class="inline-flex items-center gap-2 rounded-lg bg-white px-8 py-3 text-base font-semibold text-brand-700 shadow-sm transition-colors hover:bg-brand-50">
-            Get Started Free <ArrowRight class="h-4 w-4" />
+            Create an account <ArrowRight class="h-4 w-4" />
           </RouterLink>
-          <a href="#" class="inline-flex items-center gap-2 rounded-lg border border-white/30 px-8 py-3 text-base font-semibold text-white transition-colors hover:bg-white/10">
-            Talk to Sales
+          <a :href="repo" class="inline-flex items-center gap-2 rounded-lg border border-white/30 px-8 py-3 text-base font-semibold text-white transition-colors hover:bg-white/10">
+            Read the code
           </a>
         </div>
       </div>
@@ -213,7 +212,7 @@ const stats = [
     <!-- Footer -->
     <footer class="border-t border-gray-200 bg-gray-50 py-12">
       <div class="mx-auto max-w-7xl px-6">
-        <div class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid gap-8 sm:grid-cols-3">
           <div>
             <div class="flex items-center gap-2 text-lg font-bold text-gray-900">
               <div class="flex h-7 w-7 items-center justify-center rounded-md bg-brand-600 text-white">
@@ -221,38 +220,26 @@ const stats = [
               </div>
               CloudHive
             </div>
-            <p class="mt-3 text-sm text-gray-500">The complete platform for building multi-tenant SaaS applications.</p>
+            <p class="mt-3 text-sm text-gray-500">A demo of a multi-tenant SaaS application.</p>
           </div>
           <div>
             <h4 class="text-sm font-semibold text-gray-900">Product</h4>
             <ul class="mt-3 space-y-2">
               <li><a href="#features" class="text-sm text-gray-500 hover:text-gray-700">Features</a></li>
               <li><a href="#pricing" class="text-sm text-gray-500 hover:text-gray-700">Pricing</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Documentation</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Changelog</a></li>
             </ul>
           </div>
           <div>
-            <h4 class="text-sm font-semibold text-gray-900">Company</h4>
+            <h4 class="text-sm font-semibold text-gray-900">Project</h4>
             <ul class="mt-3 space-y-2">
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">About</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Blog</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Careers</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Contact</a></li>
-            </ul>
-          </div>
-          <div>
-            <h4 class="text-sm font-semibold text-gray-900">Legal</h4>
-            <ul class="mt-3 space-y-2">
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Privacy</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Terms</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Security</a></li>
-              <li><a href="#" class="text-sm text-gray-500 hover:text-gray-700">Status</a></li>
+              <li><a :href="repo" class="text-sm text-gray-500 hover:text-gray-700">Source code</a></li>
+              <li><a :href="`${repo}/tree/main/docs`" class="text-sm text-gray-500 hover:text-gray-700">Documentation</a></li>
+              <li><a :href="`${repo}/issues`" class="text-sm text-gray-500 hover:text-gray-700">Report a problem</a></li>
             </ul>
           </div>
         </div>
         <div class="mt-10 border-t border-gray-200 pt-8 text-center text-sm text-gray-500">
-          &copy; {{ new Date().getFullYear() }} CloudHive. All rights reserved.
+          &copy; {{ new Date().getFullYear() }} CloudHive. MIT License.
         </div>
       </div>
     </footer>

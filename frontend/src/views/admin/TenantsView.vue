@@ -10,8 +10,6 @@ import {
   MoreVertical,
   Ban,
   CheckCircle,
-  LogIn,
-  Eye,
 } from 'lucide-vue-next'
 
 const { success, error: showError } = useNotification()
@@ -85,12 +83,6 @@ async function handleActivate(tenant: Tenant) {
   } catch {
     showError('Action failed', `Could not activate ${tenant.name}.`)
   }
-  actionMenuOpen.value = null
-}
-
-function handleImpersonate(tenant: Tenant) {
-  // In a real app, this would switch context to the tenant
-  success('Impersonating', `Now viewing as ${tenant.name}`)
   actionMenuOpen.value = null
 }
 
@@ -202,13 +194,6 @@ function statusBadge(status: string): string {
                   v-if="actionMenuOpen === tenant.id"
                   class="absolute right-6 z-10 mt-1 w-48 rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
                 >
-                  <button class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50" @click="handleImpersonate(tenant)">
-                    <LogIn class="h-4 w-4" /> Impersonate
-                  </button>
-                  <button class="flex w-full items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">
-                    <Eye class="h-4 w-4" /> View Details
-                  </button>
-                  <hr class="my-1 border-gray-100" />
                   <button v-if="tenant.status === 'active' || tenant.status === 'trial'" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50" @click="handleSuspend(tenant)">
                     <Ban class="h-4 w-4" /> Suspend
                   </button>

@@ -5,8 +5,6 @@ import { adminApi } from '@/api/admin'
 import {
   Search,
   Filter,
-  UserPlus,
-  MoreHorizontal,
   Shield,
   RefreshCw,
   ChevronDown,
@@ -20,7 +18,6 @@ const roleFilter = ref('all')
 const statusFilter = ref('all')
 const currentPage = ref(1)
 const pageSize = ref(20)
-const showInviteModal = ref(false)
 
 const roleOptions = [
   { value: 'all', label: 'All Roles' },
@@ -117,12 +114,8 @@ onMounted(async () => {
     <div class="mb-8 flex items-center justify-between">
       <div>
         <h1 class="text-2xl font-bold text-gray-900">Users</h1>
-        <p class="mt-1 text-sm text-gray-500">Manage platform users across all tenants.</p>
+        <p class="mt-1 text-sm text-gray-500">All users of the platform, with their highest role.</p>
       </div>
-      <button class="btn-primary gap-2" @click="showInviteModal = true">
-        <UserPlus class="h-4 w-4" />
-        Invite User
-      </button>
     </div>
 
     <!-- Stats -->
@@ -192,7 +185,6 @@ onMounted(async () => {
               <th class="px-6 py-3 font-medium text-gray-500">MFA</th>
               <th class="px-6 py-3 font-medium text-gray-500">Created</th>
               <th class="px-6 py-3 font-medium text-gray-500">Last Login</th>
-              <th class="px-6 py-3 font-medium text-gray-500"></th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100">
@@ -203,7 +195,6 @@ onMounted(async () => {
               <td class="px-6 py-4"><div class="h-4 w-12 rounded bg-gray-200" /></td>
               <td class="px-6 py-4"><div class="h-4 w-24 rounded bg-gray-200" /></td>
               <td class="px-6 py-4"><div class="h-4 w-24 rounded bg-gray-200" /></td>
-              <td class="px-6 py-4"><div class="h-4 w-6 rounded bg-gray-200" /></td>
             </tr>
             <tr v-else v-for="user in paginatedUsers" :key="user.id" class="hover:bg-gray-50">
               <td class="px-6 py-4">
@@ -234,11 +225,6 @@ onMounted(async () => {
               </td>
               <td class="whitespace-nowrap px-6 py-4 text-gray-500">{{ formatDate(user.createdAt) }}</td>
               <td class="whitespace-nowrap px-6 py-4 text-gray-500">{{ user.lastLoginAt ? formatDate(user.lastLoginAt) : 'Never' }}</td>
-              <td class="px-6 py-4">
-                <button class="flex h-8 w-8 items-center justify-center rounded-lg text-gray-400 hover:bg-gray-100 hover:text-gray-600">
-                  <MoreHorizontal class="h-4 w-4" />
-                </button>
-              </td>
             </tr>
           </tbody>
         </table>

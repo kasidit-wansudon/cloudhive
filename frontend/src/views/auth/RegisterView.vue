@@ -2,6 +2,7 @@
 import { ref, reactive, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
+import type { ApiError } from '@/types'
 import { UserPlus, Mail, Lock, User, Building2, Eye, EyeOff } from 'lucide-vue-next'
 
 const { register, loading } = useAuth()
@@ -15,7 +16,6 @@ const form = reactive({
   confirmPassword: '',
   tenantName: '',
   tenantSlug: '',
-  agreeToTerms: false,
 })
 const errors = reactive({
   name: '',
@@ -23,7 +23,6 @@ const errors = reactive({
   password: '',
   confirmPassword: '',
   tenantName: '',
-  agreeToTerms: '',
   general: '',
 })
 
@@ -47,7 +46,6 @@ function validate(): boolean {
   errors.password = ''
   errors.confirmPassword = ''
   errors.tenantName = ''
-  errors.agreeToTerms = ''
   errors.general = ''
 
   if (!form.name.trim()) errors.name = 'Name is required'
@@ -67,9 +65,9 @@ function validate(): boolean {
     errors.confirmPassword = 'Passwords do not match'
   }
   if (!form.tenantName.trim()) errors.tenantName = 'Organization name is required'
-  if (!form.agreeToTerms) errors.agreeToTerms = 'You must agree to the terms'
+  else if (form.tenantSlug.length < 3) errors.tenantName = 'Use at least 3 letters (a-z) or digits'
 
-  return !errors.name && !errors.email && !errors.password && !errors.confirmPassword && !errors.tenantName && !errors.agreeToTerms
+  return !errors.name && !errors.email && !errors.password && !errors.confirmPassword && !errors.tenantName
 }
 
 async function handleSubmit() {
@@ -82,8 +80,10 @@ async function handleSubmit() {
       tenantName: form.tenantName,
       tenantSlug: form.tenantSlug,
     })
-  } catch {
-    errors.general = 'Registration failed. Please try again.'
+  } catch (err: unknown) {
+    const { message, details } = err as ApiError
+    if (details?.tenantSlug) errors.tenantName = 'This organization name is already taken'
+    else errors.general = message || 'Registration failed. Please try again.'
   }
 }
 
@@ -108,21 +108,7 @@ watch(() => form.password, (val) => {
           <Building2 class="h-10 w-10 text-white" />
         </div>
         <h2 class="text-3xl font-bold text-white">Start building today</h2>
-        <p class="mt-4 text-lg text-brand-100">Create your workspace and invite your team. Get started with our free plan -- no credit card required.</p>
-        <div class="mt-8 grid grid-cols-3 gap-4">
-          <div class="rounded-lg bg-white/10 p-4 backdrop-blur-sm">
-            <p class="text-2xl font-bold text-white">5K+</p>
-            <p class="text-sm text-brand-200">Teams</p>
-          </div>
-          <div class="rounded-lg bg-white/10 p-4 backdrop-blur-sm">
-            <p class="text-2xl font-bold text-white">99.9%</p>
-            <p class="text-sm text-brand-200">Uptime</p>
-          </div>
-          <div class="rounded-lg bg-white/10 p-4 backdrop-blur-sm">
-            <p class="text-2xl font-bold text-white">24/7</p>
-            <p class="text-sm text-brand-200">Support</p>
-          </div>
-        </div>
+        <p class="mt-4 text-lg text-brand-100">Create your workspace and invite your team. This is a demo: plans cost nothing and no credit card is asked for.</p>
       </div>
     </div>
 
@@ -197,18 +183,11 @@ watch(() => form.password, (val) => {
               <Building2 class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
               <input id="tenant-name" v-model="form.tenantName" type="text" placeholder="Acme Inc" class="input-field pl-10" :class="{ 'border-red-500': errors.tenantName }" />
             </div>
-            <p v-if="form.tenantSlug" class="mt-1 text-xs text-gray-500">Your workspace URL: cloudhive.io/{{ form.tenantSlug }}</p>
+            <p v-if="form.tenantSlug" class="mt-1 text-xs text-gray-500">Workspace ID: {{ form.tenantSlug }}</p>
             <p v-if="errors.tenantName" class="mt-1 text-xs text-red-600">{{ errors.tenantName }}</p>
           </div>
 
-          <label class="flex items-start gap-2">
-            <input v-model="form.agreeToTerms" type="checkbox" class="mt-0.5 h-4 w-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500" />
-            <span class="text-sm text-gray-600">
-              I agree to the <a href="#" class="text-brand-600 hover:underline">Terms of Service</a> and
-              <a href="#" class="text-brand-600 hover:underline">Privacy Policy</a>
-            </span>
-          </label>
-          <p v-if="errors.agreeToTerms" class="text-xs text-red-600">{{ errors.agreeToTerms }}</p>
+          <p class="text-sm text-gray-600">This is a public demo. Do not store anything important here; you can delete your account at any time in Settings.</p>
 
           <button type="submit" :disabled="loading" class="btn-primary w-full gap-2">
             <UserPlus class="h-4 w-4" />

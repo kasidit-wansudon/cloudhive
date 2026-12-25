@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { Search, Bell, ChevronRight, User, Settings, LogOut } from 'lucide-vue-next'
+import { useAuth } from '@/composables/useAuth'
+import { ChevronRight, Menu, User, Settings, LogOut } from 'lucide-vue-next'
+
+const emit = defineEmits<{ menu: [] }>()
 
 const route = useRoute()
-const router = useRouter()
+const { logout } = useAuth()
 const authStore = useAuthStore()
 
 const showDropdown = ref(false)
-const searchQuery = ref('')
-const notificationCount = ref(3)
 
 const breadcrumbs = computed(() => {
   const parts = route.path.split('/').filter(Boolean)
@@ -23,8 +24,7 @@ const breadcrumbs = computed(() => {
 
 function handleSignOut() {
   showDropdown.value = false
-  authStore.logout()
-  router.push('/login')
+  void logout()
 }
 
 function closeDropdown(e: MouseEvent) {
@@ -39,9 +39,12 @@ onUnmounted(() => document.removeEventListener('click', closeDropdown))
 </script>
 
 <template>
-  <header class="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-6">
+  <header class="flex h-16 items-center justify-between border-b border-gray-200 bg-white px-4 sm:px-6">
     <!-- Breadcrumbs -->
     <nav class="flex items-center gap-1.5 text-sm">
+      <button class="-ml-1 mr-1 flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 lg:hidden" aria-label="Open menu" @click="emit('menu')">
+        <Menu class="h-5 w-5" />
+      </button>
       <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
         <ChevronRight v-if="i > 0" class="h-3.5 w-3.5 text-gray-300" />
         <RouterLink
@@ -57,33 +60,11 @@ onUnmounted(() => document.removeEventListener('click', closeDropdown))
 
     <!-- Right Actions -->
     <div class="flex items-center gap-3">
-      <!-- Search -->
-      <div class="relative">
-        <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-        <input
-          v-model="searchQuery"
-          type="text"
-          placeholder="Search..."
-          class="w-56 rounded-lg border border-gray-200 bg-gray-50 py-2 pl-9 pr-10 text-sm text-gray-700 placeholder:text-gray-400 focus:border-brand-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-brand-500"
-        />
-        <kbd class="absolute right-3 top-1/2 -translate-y-1/2 rounded border border-gray-200 bg-gray-100 px-1.5 py-0.5 text-[10px] font-medium text-gray-400">/</kbd>
-      </div>
-
-      <!-- Notifications -->
-      <button class="relative flex h-9 w-9 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700">
-        <Bell class="h-5 w-5" />
-        <span
-          v-if="notificationCount > 0"
-          class="absolute -right-0.5 -top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white"
-        >
-          {{ notificationCount }}
-        </span>
-      </button>
-
       <!-- User Dropdown -->
       <div class="relative" data-user-menu>
         <button
           class="flex items-center gap-2 rounded-lg p-1 transition-colors hover:bg-gray-50"
+          aria-label="Account menu"
           @click.stop="showDropdown = !showDropdown"
         >
           <div v-if="authStore.user?.avatarUrl" class="h-8 w-8 overflow-hidden rounded-full">

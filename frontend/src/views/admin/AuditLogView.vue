@@ -107,6 +107,9 @@ function formatTimestamp(ts: string): string {
   })
 }
 
+// Quotes are doubled; a leading = + - @ would run as a formula in a spreadsheet.
+const csvCell = (v: string) => `"${v.replace(/^[=+\-@]/, "'$&").replace(/"/g, '""')}"`
+
 function exportCSV() {
   const headers = ['Timestamp', 'Actor', 'Email', 'Action', 'Resource', 'Resource ID', 'IP Address']
   const rows = filteredEntries.value.map((e) => [
@@ -118,7 +121,7 @@ function exportCSV() {
     e.resourceId,
     e.ipAddress,
   ])
-  const csv = [headers, ...rows].map((row) => row.map((cell) => `"${cell}"`).join(',')).join('\n')
+  const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\n')
   const blob = new Blob([csv], { type: 'text/csv' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -149,7 +152,7 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="mb-8 flex items-center justify-between">
+    <div class="mb-8 flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-2xl font-bold text-gray-900">Audit Log</h1>
         <p class="mt-1 text-sm text-gray-500">Track all actions and changes across the platform.</p>

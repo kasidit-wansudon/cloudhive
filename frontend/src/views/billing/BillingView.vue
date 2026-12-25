@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
 import { useBillingStore } from '@/stores/billing'
+import { useTenantStore } from '@/stores/tenant'
 import { billingApi } from '@/api/billing'
 import { useNotification } from '@/composables/useNotification'
 import {
@@ -15,6 +16,8 @@ import {
 import type { Plan } from '@/types'
 
 const billingStore = useBillingStore()
+const tenantStore = useTenantStore()
+const currentPlanId = computed(() => billingStore.subscription?.planId ?? 'free')
 const { success, error: showError } = useNotification()
 
 const loading = ref(true)
@@ -54,10 +57,10 @@ async function handleUpgrade(planId: string) {
   upgradeLoading.value = planId
   try {
     await billingStore.subscribe(planId, billingCycle.value)
-    await billingStore.fetchUsage()
+    await Promise.all([billingStore.fetchUsage(), tenantStore.fetchTenants()])
     success('Plan updated', 'Your subscription has been updated successfully.')
-  } catch {
-    showError('Upgrade failed', 'Could not update your plan. Please try again.')
+  } catch (err: unknown) {
+    showError('Upgrade failed', (err as { message?: string }).message || 'Could not update your plan. Please try again.')
   } finally {
     upgradeLoading.value = null
   }
@@ -74,7 +77,7 @@ async function handleResume() {
 }
 
 async function handleCancel() {
-  if (!confirm('Are you sure you want to cancel your subscription? You will lose access at the end of the billing period.')) return
+  if (!confirm('Are you sure you want to cancel your subscription? It stays active until the end of the billing period.')) return
   try {
     await billingStore.cancelSubscription()
     success('Subscription cancelled', 'Your plan will remain active until the end of the current billing period.')
@@ -96,7 +99,7 @@ function formatCurrency(amount: number): string {
   <div>
     <div class="mb-8">
       <h1 class="text-2xl font-bold text-gray-900">Billing & Plans</h1>
-      <p class="mt-1 text-sm text-gray-500">Manage your subscription, view usage, and download invoices.</p>
+      <p class="mt-1 text-sm text-gray-500">This is a demo: a plan starts at once and nothing is charged. Of the limits below, only the number of members is enforced.</p>
     </div>
 
     <!-- Current Plan Card -->
@@ -134,7 +137,7 @@ function formatCurrency(amount: number): string {
         <div v-for="item in billingStore.usage" :key="item.metric" class="space-y-2">
           <div class="flex items-center justify-between text-sm">
             <span class="font-medium text-gray-700">{{ item.metric }}</span>
-            <span class="text-gray-500">{{ item.current.toLocaleString() }} / {{ item.limit.toLocaleString() }} {{ item.unit }}</span>
+            <span class="text-gray-500">{{ item.current.toLocaleString() }} / {{ item.limit < 0 ? 'unlimited' : item.limit.toLocaleString() }} {{ item.unit }}</span>
           </div>
           <div class="h-2.5 w-full overflow-hidden rounded-full bg-gray-100">
             <div
@@ -152,7 +155,7 @@ function formatCurrency(amount: number): string {
 
     <!-- Plan Comparison -->
     <div class="mb-8">
-      <div class="mb-6 flex items-center justify-between">
+      <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
         <h2 class="text-lg font-semibold text-gray-900">Available Plans</h2>
         <div class="flex items-center rounded-lg bg-gray-100 p-1">
           <button
@@ -179,7 +182,7 @@ function formatCurrency(amount: number): string {
         >
           <div v-if="plan.isPopular" class="absolute -top-3 left-1/2 -translate-x-1/2">
             <span class="inline-flex items-center gap-1 rounded-full bg-brand-600 px-3 py-0.5 text-xs font-semibold text-white">
-              <Zap class="h-3 w-3" /> Most Popular
+              <Zap class="h-3 w-3" /> Recommended
             </span>
           </div>
 
@@ -200,15 +203,15 @@ function formatCurrency(amount: number): string {
 
           <button
             class="mt-6 w-full"
-            :class="plan.tier === billingStore.currentPlan?.tier ? 'btn-secondary cursor-default' : plan.isPopular ? 'btn-primary' : 'btn-secondary'"
-            :disabled="plan.tier === billingStore.currentPlan?.tier || upgradeLoading === plan.id"
+            :class="plan.id === currentPlanId ? 'btn-secondary cursor-default' : plan.isPopular ? 'btn-primary' : 'btn-secondary'"
+            :disabled="plan.id === currentPlanId || upgradeLoading === plan.id"
             @click="handleUpgrade(plan.id)"
           >
-            <template v-if="plan.tier === billingStore.currentPlan?.tier">Current Plan</template>
+            <template v-if="plan.id === currentPlanId">Current Plan</template>
             <template v-else-if="upgradeLoading === plan.id">Processing...</template>
             <template v-else>
               <ArrowUpRight class="mr-1 inline h-4 w-4" />
-              {{ plan.monthlyPrice === 0 ? 'Downgrade' : 'Upgrade' }}
+              {{ plan.monthlyPrice < (billingStore.currentPlan?.monthlyPrice ?? 0) ? 'Downgrade' : 'Upgrade' }}
             </template>
           </button>
         </div>
@@ -244,9 +247,9 @@ function formatCurrency(amount: number): string {
                 }">{{ invoice.status }}</span>
               </td>
               <td class="py-3 text-right">
-                <button class="inline-flex items-center gap-1 text-sm text-brand-600 hover:text-brand-700">
+                <a v-if="invoice.pdfUrl" :href="invoice.pdfUrl" class="inline-flex items-center gap-1 text-sm text-brand-600 hover:text-brand-700">
                   <Download class="h-3.5 w-3.5" /> PDF
-                </button>
+                </a>
               </td>
             </tr>
           </tbody>

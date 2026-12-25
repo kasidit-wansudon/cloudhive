@@ -28,15 +28,13 @@ const dash = ref<TenantDashboard | null>(null)
 const recentActivity = computed<ActivityItem[]>(() => dash.value?.activity ?? [])
 
 const quickActions = [
-  { label: 'Invite Team Member', icon: UserPlus, route: '/settings', color: 'bg-blue-50 text-blue-600' },
+  { label: 'Invite Team Member', icon: UserPlus, route: '/settings?tab=team', color: 'bg-blue-50 text-blue-600' },
   { label: 'Manage Billing', icon: CreditCard, route: '/billing', color: 'bg-green-50 text-green-600' },
-  { label: 'Workspace Settings', icon: Settings, route: '/settings', color: 'bg-purple-50 text-purple-600' },
-  { label: 'View Analytics', icon: TrendingUp, route: '/dashboard', color: 'bg-amber-50 text-amber-600' },
+  { label: 'Account Settings', icon: Settings, route: '/settings', color: 'bg-purple-50 text-purple-600' },
 ]
 
 onMounted(async () => {
   try {
-    await tenantStore.fetchTenants()
     dash.value = await dashboardApi.tenant()
   } catch (err: unknown) {
     loadError.value = (err as { message?: string }).message || 'Could not load dashboard'
@@ -135,9 +133,6 @@ function getActivityColor(type: ActivityItem['type']): string {
       <div class="card lg:col-span-2">
         <div class="mb-4 flex items-center justify-between">
           <h2 class="text-lg font-semibold text-gray-900">Recent Activity</h2>
-          <button class="flex items-center gap-1 text-sm font-medium text-brand-600 hover:text-brand-700">
-            View all <ArrowRight class="h-3.5 w-3.5" />
-          </button>
         </div>
         <div class="space-y-4">
           <div

@@ -19,7 +19,6 @@ const form = reactive({
   email: '',
   password: '',
   mfaCode: '',
-  rememberMe: false,
 })
 const errors = reactive({
   email: '',
@@ -68,7 +67,6 @@ async function handleSubmit() {
       email: form.email,
       password: form.password,
       mfaCode: mfaRequired.value ? form.mfaCode : undefined,
-      rememberMe: form.rememberMe,
     })
   } catch (err: unknown) {
     const code = (err as { code?: string }).code
@@ -240,14 +238,6 @@ async function finishGoogle() {
               class="input-field"
               autofocus
             />
-          </div>
-
-          <div class="flex items-center justify-between">
-            <label class="flex items-center gap-2">
-              <input v-model="form.rememberMe" type="checkbox" class="h-4 w-4 rounded border-gray-300 text-brand-600 focus:ring-brand-500" />
-              <span class="text-sm text-gray-600">Remember me</span>
-            </label>
-            <a href="#" class="text-sm font-medium text-brand-600 hover:text-brand-500">Forgot password?</a>
           </div>
 
           <button type="submit" :disabled="loading || googleBusy" class="btn-primary w-full gap-2">

@@ -12,7 +12,7 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
 
   const isAuthenticated = computed(() => !!tokens.value?.accessToken && !!user.value)
-  const isAdmin = computed(() => user.value?.role === 'super_admin' || user.value?.role === 'admin')
+  const isAdmin = computed(() => user.value?.role === 'super_admin') // platform admin, not the admin of an organization
   const isOwner = computed(() => user.value?.role === 'owner' || user.value?.role === 'super_admin')
   const userInitials = computed(() => {
     if (!user.value?.name) return '?'

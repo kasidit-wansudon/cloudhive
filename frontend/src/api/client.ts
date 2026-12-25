@@ -3,6 +3,13 @@ import type { ApiError, AuthTokens } from '@/types'
 
 const TOKEN_KEY = 'cloudhive_tokens'
 
+// Dashboard and billing answer for one organization: the one chosen in the sidebar.
+let requestTenant = ''
+
+export function setRequestTenant(tenantId: string): void {
+  requestTenant = tenantId
+}
+
 let isRefreshing = false
 let failedQueue: Array<{
   resolve: (token: string) => void
@@ -50,6 +57,9 @@ apiClient.interceptors.request.use(
     const tokens = getStoredTokens()
     if (tokens?.accessToken) {
       config.headers.Authorization = `Bearer ${tokens.accessToken}`
+    }
+    if (requestTenant && /^\/(dashboard|billing)/.test(config.url ?? '')) {
+      config.headers['X-Tenant-ID'] = requestTenant
     }
     return config
   },

@@ -1,24 +1,26 @@
 <script setup lang="ts">
 import { ref, reactive, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { authApi } from '@/api/auth'
 import { useNotification } from '@/composables/useNotification'
+import TeamMembers from '@/components/TeamMembers.vue'
 import {
   User,
   Shield,
-  Bell,
+  Users,
   AlertTriangle,
   Save,
   Key,
   Smartphone,
   Trash2,
-  Camera,
 } from 'lucide-vue-next'
 
 const authStore = useAuthStore()
+const router = useRouter()
 const { success, error: showError } = useNotification()
 
-const activeTab = ref<'profile' | 'security' | 'notifications' | 'danger'>('profile')
+const activeTab = ref<'profile' | 'team' | 'security' | 'danger'>(useRoute().query.tab === 'team' ? 'team' : 'profile')
 
 // Profile form
 const profileForm = reactive({
@@ -42,18 +44,6 @@ const mfaLoading = ref(false)
 const mfaSetupData = ref<{ qrCodeUrl: string; secret: string; recoveryCodes: string[] } | null>(null)
 const mfaCode = ref('')
 
-// Notification preferences
-const notificationPrefs = reactive({
-  emailInvoice: true,
-  emailUsageAlert: true,
-  emailNewMember: true,
-  emailSecurityAlert: true,
-  emailProductUpdates: false,
-  emailWeeklyDigest: true,
-  emailMarketingTips: false,
-})
-const notificationsLoading = ref(false)
-
 // Delete account
 const deleteConfirmText = ref('')
 const deleteLoading = ref(false)
@@ -71,8 +61,8 @@ async function saveProfile() {
   try {
     await authStore.updateProfile({ name: profileForm.name, email: profileForm.email })
     success('Profile updated', 'Your profile has been saved successfully.')
-  } catch {
-    showError('Update failed', 'Could not save your profile. Please try again.')
+  } catch (err: unknown) {
+    showError('Update failed', (err as { message?: string }).message || 'Could not save your profile. Please try again.')
   } finally {
     profileLoading.value = false
   }
@@ -139,27 +129,16 @@ async function verifyMFA() {
   }
 }
 
-async function saveNotificationPrefs() {
-  notificationsLoading.value = true
-  try {
-    // In a real app, this would call an API endpoint
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    success('Preferences saved', 'Your notification preferences have been updated.')
-  } catch {
-    showError('Save failed', 'Could not save notification preferences.')
-  } finally {
-    notificationsLoading.value = false
-  }
-}
-
 async function deleteAccount() {
   if (deleteConfirmText.value !== 'delete my account') return
   deleteLoading.value = true
   try {
     await authApi.deleteAccount()
     await authStore.logout()
-  } catch {
-    showError('Deletion failed', 'Could not delete your account. Please contact support.')
+    await router.push('/')
+    success('Account deleted')
+  } catch (err: unknown) {
+    showError('Deletion failed', (err as { message?: string }).message || 'Could not delete your account.')
   } finally {
     deleteLoading.value = false
   }
@@ -167,19 +146,9 @@ async function deleteAccount() {
 
 const tabs = [
   { id: 'profile' as const, label: 'Profile', icon: User },
+  { id: 'team' as const, label: 'Team', icon: Users },
   { id: 'security' as const, label: 'Security', icon: Shield },
-  { id: 'notifications' as const, label: 'Notifications', icon: Bell },
   { id: 'danger' as const, label: 'Danger Zone', icon: AlertTriangle },
-]
-
-const notificationOptions = [
-  { key: 'emailInvoice' as const, label: 'Invoice receipts', description: 'Receive an email when a new invoice is generated or payment is processed.' },
-  { key: 'emailUsageAlert' as const, label: 'Usage alerts', description: 'Get notified when you are approaching your plan limits.' },
-  { key: 'emailNewMember' as const, label: 'New team members', description: 'Receive an email when someone joins or is invited to your workspace.' },
-  { key: 'emailSecurityAlert' as const, label: 'Security alerts', description: 'Important notifications about suspicious login attempts or password changes.' },
-  { key: 'emailProductUpdates' as const, label: 'Product updates', description: 'Stay informed about new features, improvements, and platform changes.' },
-  { key: 'emailWeeklyDigest' as const, label: 'Weekly digest', description: 'A weekly summary of workspace activity, usage stats, and highlights.' },
-  { key: 'emailMarketingTips' as const, label: 'Tips and best practices', description: 'Occasional emails with advice on getting the most from CloudHive.' },
 ]
 </script>
 
@@ -191,11 +160,11 @@ const notificationOptions = [
     </div>
 
     <!-- Tabs -->
-    <div class="mb-6 flex gap-1 border-b border-gray-200">
+    <div class="mb-6 flex gap-1 overflow-x-auto border-b border-gray-200">
       <button
         v-for="tab in tabs"
         :key="tab.id"
-        class="flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors"
+        class="flex flex-shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors"
         :class="activeTab === tab.id ? 'border-brand-600 text-brand-600' : 'border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700'"
         @click="activeTab = tab.id"
       >
@@ -208,7 +177,7 @@ const notificationOptions = [
     <div v-if="activeTab === 'profile'" class="max-w-2xl">
       <div class="card">
         <h2 class="text-lg font-semibold text-gray-900">Profile Information</h2>
-        <p class="mt-1 text-sm text-gray-500">Update your personal information and photo.</p>
+        <p class="mt-1 text-sm text-gray-500">Update your personal information.</p>
 
         <div class="mt-6 flex items-center gap-6">
           <div class="relative">
@@ -218,13 +187,6 @@ const notificationOptions = [
             <div v-else class="flex h-20 w-20 items-center justify-center rounded-full bg-brand-100 text-2xl font-bold text-brand-600">
               {{ authStore.userInitials }}
             </div>
-            <button class="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-brand-600 text-white shadow-sm hover:bg-brand-700">
-              <Camera class="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div>
-            <p class="text-sm font-medium text-gray-900">Profile photo</p>
-            <p class="text-xs text-gray-500">JPG, PNG or GIF. Max 2MB.</p>
           </div>
         </div>
 
@@ -291,6 +253,12 @@ const notificationOptions = [
             <img :src="mfaSetupData.qrCodeUrl" alt="MFA QR Code" class="h-48 w-48 rounded-lg" />
           </div>
           <p class="text-xs text-brand-700">Manual entry key: <code class="rounded bg-brand-100 px-1.5 py-0.5 font-mono">{{ mfaSetupData.secret }}</code></p>
+          <div class="mt-4 text-sm text-brand-900">
+            <p class="font-medium">Save these recovery codes. Each one signs you in once if you lose your phone, and they are shown only now:</p>
+            <ul class="mt-2 grid grid-cols-2 gap-1 font-mono text-xs">
+              <li v-for="code in mfaSetupData.recoveryCodes" :key="code">{{ code }}</li>
+            </ul>
+          </div>
           <div class="mt-4">
             <label class="mb-1.5 block text-sm font-medium text-brand-900">Enter the 6-digit code from your app:</label>
             <div class="flex gap-3">
@@ -322,40 +290,9 @@ const notificationOptions = [
       </div>
     </div>
 
-    <!-- Notifications Tab -->
-    <div v-if="activeTab === 'notifications'" class="max-w-2xl">
-      <div class="card">
-        <h2 class="text-lg font-semibold text-gray-900">Email Notifications</h2>
-        <p class="mt-1 text-sm text-gray-500">Choose which email notifications you would like to receive.</p>
-
-        <div class="mt-6 divide-y divide-gray-100">
-          <div v-for="option in notificationOptions" :key="option.key" class="flex items-center justify-between py-4">
-            <div class="flex-1 pr-4">
-              <p class="text-sm font-medium text-gray-900">{{ option.label }}</p>
-              <p class="mt-0.5 text-xs text-gray-500">{{ option.description }}</p>
-            </div>
-            <button
-              class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2"
-              :class="notificationPrefs[option.key] ? 'bg-brand-600' : 'bg-gray-200'"
-              role="switch"
-              :aria-checked="notificationPrefs[option.key]"
-              @click="notificationPrefs[option.key] = !notificationPrefs[option.key]"
-            >
-              <span
-                class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out"
-                :class="notificationPrefs[option.key] ? 'translate-x-5' : 'translate-x-0'"
-              />
-            </button>
-          </div>
-        </div>
-
-        <div class="mt-6 flex justify-end border-t border-gray-200 pt-4">
-          <button :disabled="notificationsLoading" class="btn-primary gap-2" @click="saveNotificationPrefs">
-            <Save class="h-4 w-4" />
-            {{ notificationsLoading ? 'Saving...' : 'Save Preferences' }}
-          </button>
-        </div>
-      </div>
+    <!-- Team Tab -->
+    <div v-if="activeTab === 'team'" class="max-w-2xl">
+      <TeamMembers />
     </div>
 
     <!-- Danger Zone Tab -->
@@ -367,7 +304,8 @@ const notificationOptions = [
         </div>
         <p class="mt-2 text-sm text-red-700">
           Once you delete your account, all of your data will be permanently removed. This action cannot be undone.
-          If you are the owner of a workspace, it will also be deleted along with all members' data.
+          Workspaces where you are the only member are deleted with it. If you are the only owner of a workspace with
+          other members, make one of them an owner first.
         </p>
         <div class="mt-4">
           <label class="mb-1.5 block text-sm font-medium text-red-800">

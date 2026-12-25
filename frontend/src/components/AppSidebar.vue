@@ -53,7 +53,7 @@ function handleTenantSwitch(event: Event) {
 </script>
 
 <template>
-  <aside class="flex w-64 flex-col border-r border-gray-200 bg-white">
+  <aside class="fixed inset-y-0 left-0 z-40 flex w-64 flex-shrink-0 flex-col border-r border-gray-200 bg-white transition-transform lg:static lg:translate-x-0">
     <!-- Logo -->
     <div class="flex h-16 items-center gap-2.5 border-b border-gray-200 px-5">
       <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-white">

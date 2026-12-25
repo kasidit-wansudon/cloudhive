@@ -13,7 +13,7 @@ export interface User {
   updatedAt: string
 }
 
-export type UserStatus = 'active' | 'inactive' | 'suspended'
+export type UserStatus = 'active' | 'invited' | 'inactive' | 'suspended'
 
 export type Role = 'owner' | 'admin' | 'member' | 'viewer' | 'super_admin'
 
@@ -155,7 +155,6 @@ export interface LoginRequest {
   email: string
   password: string
   mfaCode?: string
-  rememberMe?: boolean
 }
 
 export interface RegisterRequest {
