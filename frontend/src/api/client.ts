@@ -10,10 +10,10 @@ export function setRequestTenant(tenantId: string): void {
   requestTenant = tenantId
 }
 
-let tenantSuspended = () => {}
+let tenantSuspended = (_tenantId: string) => {}
 
-/** Calls the handler when the API answers that the chosen organization is suspended. */
-export function onTenantSuspended(handler: () => void): void {
+/** Calls the handler when the API answers that an organization is suspended. */
+export function onTenantSuspended(handler: (tenantId: string) => void): void {
   tenantSuspended = handler
 }
 
@@ -128,7 +128,11 @@ apiClient.interceptors.response.use(
       details: error.response?.data?.details,
     }
 
-    if (apiError.code === 'TENANT_SUSPENDED' && !originalRequest?.url?.startsWith('/invitations')) tenantSuspended()
+    if (apiError.code === 'TENANT_SUSPENDED') {
+      // The organization this request was for: another one may be chosen by now.
+      const id = originalRequest.headers['X-Tenant-ID'] ?? originalRequest.url?.match(/^\/tenants\/([^/]+)/)?.[1]
+      if (id) tenantSuspended(String(id))
+    }
 
     return Promise.reject(apiError)
   },

@@ -24,8 +24,9 @@ export const useTenantStore = defineStore('tenant', () => {
   const closed = computed(() => currentTenant.value?.status === 'suspended' && !useAuthStore().isAdmin)
 
   // Suspended while its pages were open.
-  onTenantSuspended(() => {
-    if (currentTenant.value) currentTenant.value.status = 'suspended'
+  onTenantSuspended((tenantId) => {
+    const tenant = tenants.value.find((t) => t.id === tenantId)
+    if (tenant) tenant.status = 'suspended'
   })
 
   function select(tenant: Tenant | null) {

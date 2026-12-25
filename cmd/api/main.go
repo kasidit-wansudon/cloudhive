@@ -61,7 +61,7 @@ type appConfig struct {
 // Public values: with them anybody could sign tokens, so they work only in development.
 const (
 	exampleAccessSecret  = "cloudhive-access-secret-change-me"
-	exampleRefreshSecret = "cloudhive-refresh-secret-change-me"
+	exampleRefreshSecret = "cloudhive-refresh-secret-change-me" // #nosec G101 -- refused outside development, see check
 )
 
 func (c appConfig) check() error {

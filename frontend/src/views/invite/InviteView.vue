@@ -25,7 +25,16 @@ const messages: Record<string, string> = {
   ALREADY_MEMBER: 'You are already a member of this organization.',
   SEAT_LIMIT: 'This organization has no free seat. Its owner can upgrade the plan; the link keeps working.',
 }
-const explain = (err: unknown) => messages[(err as ApiError).code] ?? 'Could not reach the server. Please try again.'
+
+function explain(err: unknown) {
+  const { code } = err as ApiError
+  problem.value = messages[code] ?? 'Could not reach the server. Please try again.'
+  // The link is dead: nothing is left to join or to keep.
+  if (code === 'INVITATION_INVALID' || code === 'INVITATION_EXPIRED') {
+    invitation.value = null
+    forgetInvitation()
+  }
+}
 
 const otherAddress = computed(() => authStore.isAuthenticated && invitation.value?.email !== authStore.user?.email)
 
@@ -36,8 +45,7 @@ async function load() {
   try {
     invitation.value = await tenantsApi.lookupInvitation(pendingInvitation())
   } catch (err: unknown) {
-    problem.value = explain(err)
-    if ((err as ApiError).code === 'INVITATION_INVALID' || (err as ApiError).code === 'INVITATION_EXPIRED') forgetInvitation()
+    explain(err)
   } finally {
     busy.value = false
   }
@@ -66,7 +74,7 @@ async function accept() {
     success('Welcome to the team', `You joined ${invitation.value?.tenantName}.`)
     await router.push('/dashboard')
   } catch (err: unknown) {
-    problem.value = explain(err)
+    explain(err)
   } finally {
     busy.value = false
   }
