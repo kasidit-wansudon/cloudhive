@@ -1,6 +1,9 @@
+import { ref } from 'vue'
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useNotification } from '@/composables/useNotification'
 import { afterSignIn } from '@/lib/invitation'
+import { finishOAuth } from '@/lib/oauth'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -26,6 +29,7 @@ const routes: RouteRecordRaw[] = [
       const accessToken = f.get('accessToken')
       const refreshToken = f.get('refreshToken')
       history.replaceState(null, '', '/oauth/callback') // drop the tokens from the address bar
+      if (!finishOAuth()) return { name: 'login', query: { oauth_error: 'invalid_state' } }
       if (!accessToken || !refreshToken) return { name: 'login', query: { oauth_error: 'failed' } }
       try {
         await useAuthStore().loginWithTokens({ accessToken, refreshToken, expiresAt: Number(f.get('expiresAt')) })
@@ -90,6 +94,12 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/admin/AuditLogView.vue'),
     meta: { requiresAuth: true, requiresAdmin: true, title: 'Audit Log' },
   },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/NotFoundView.vue'),
+    meta: { requiresAuth: false, account: true, title: 'Page not found' },
+  },
 ]
 
 const router = createRouter({
@@ -109,6 +119,9 @@ router.beforeEach(async (to, _from, next) => {
 
   document.title = (to.meta.title as string) || 'CloudHive'
 
+  // The address stays; App.vue offers to try again.
+  if (to.meta.requiresAuth && authStore.unreachable) return next()
+
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {
     return next({ name: 'login', query: { redirect: to.fullPath } })
   }
@@ -122,6 +135,32 @@ router.beforeEach(async (to, _from, next) => {
   }
 
   next()
+})
+
+// The files of a page that was not opened yet are gone after a new version was published. Loading the
+// address again brings the new version; the mark keeps that from going round in circles.
+const RELOADED_KEY = 'cloudhive_reloaded'
+
+/** The page could not be loaded and there is no other one to stay on. */
+export const pageFailed = ref(false)
+
+router.onError(async (err: Error, to) => {
+  if (!/dynamically imported module|module script|preload CSS/i.test(err.message)) return
+  const online = await fetch('/', { cache: 'no-store' }).then((r) => r.ok, () => false)
+  if (online && sessionStorage.getItem(RELOADED_KEY) !== to.fullPath) {
+    sessionStorage.setItem(RELOADED_KEY, to.fullPath)
+    window.location.assign(to.fullPath)
+    return
+  }
+  if (router.currentRoute.value.matched.length) {
+    useNotification().error('Could not load this page', 'Please check your connection and try again.')
+  } else {
+    pageFailed.value = true
+  }
+})
+
+router.afterEach((_to, _from, failure) => {
+  if (!failure) sessionStorage.removeItem(RELOADED_KEY)
 })
 
 export default router

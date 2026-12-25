@@ -6,7 +6,10 @@ import { useAuthStore } from '@/stores/auth'
 import { authApi } from '@/api/auth'
 import { afterSignIn } from '@/lib/invitation'
 import { firebaseConfigured, googleIdToken } from '@/lib/firebase'
-import { LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-vue-next'
+import { startOAuth } from '@/lib/oauth'
+import ShowPassword from '@/components/ShowPassword.vue'
+import type { ApiError } from '@/types'
+import { LogIn, Mail, Lock } from 'lucide-vue-next'
 
 const { login, loading } = useAuth()
 
@@ -70,23 +73,25 @@ async function handleSubmit() {
       mfaCode: mfaRequired.value ? form.mfaCode : undefined,
     })
   } catch (err: unknown) {
-    const code = (err as { code?: string }).code
+    const { code, message } = err as ApiError
     if (code === 'MFA_REQUIRED') {
       mfaRequired.value = true
       errors.general = ''
+    } else if (code === 'INVALID_CREDENTIALS') {
+      errors.general = 'Invalid email or password. Please try again.'
     } else if (code === 'MFA_INVALID') {
-      errors.general = 'Invalid authentication code. Please try again.'
+      errors.general = 'This code is wrong or was already used. Please wait for the next one.'
     } else if (code === 'ACCOUNT_DISABLED') {
       errors.general = 'This account is disabled.'
     } else {
-      errors.general = 'Invalid email or password. Please try again.'
+      errors.general = message
     }
   }
 }
 
 function handleOAuth(provider: 'google' | 'github' | 'microsoft') {
   if (provider === 'google' && firebaseConfigured) return startGoogle()
-  window.location.href = `/api/v1/auth/oauth/${provider}`
+  startOAuth(provider)
 }
 
 async function startGoogle() {
@@ -115,7 +120,7 @@ async function finishGoogle() {
     googleToken.value = ''
     await router.push(afterSignIn(router.currentRoute.value.query.redirect))
   } catch (err: unknown) {
-    const code = (err as { code?: string }).code
+    const { code, message } = err as ApiError
     if (code === 'MFA_REQUIRED') {
       mfaRequired.value = true
       errors.general = 'Enter the code from your authenticator app to finish signing in with Google.'
@@ -126,6 +131,7 @@ async function finishGoogle() {
       code === 'MFA_INVALID' ? 'Invalid authentication code. Please sign in with Google again.'
       : code === 'EMAIL_IN_USE' ? 'An account with this email already exists. Sign in with your password.'
       : code === 'ACCOUNT_DISABLED' ? 'This account is disabled.'
+      : code === 'NETWORK_ERROR' || code === 'TOO_MANY_ATTEMPTS' ? message
       : 'Google sign-in failed. Please try again.'
     mfaRequired.value = false
   } finally {
@@ -184,7 +190,7 @@ async function finishGoogle() {
 
         <!-- Login Form -->
         <form @submit.prevent="handleSubmit" class="space-y-5">
-          <div v-if="errors.general" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          <div v-if="errors.general" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
             {{ errors.general }}
           </div>
 
@@ -218,10 +224,7 @@ async function finishGoogle() {
                 class="input-field pl-10 pr-10"
                 :class="{ 'border-red-500 focus:border-red-500 focus:ring-red-500/20': errors.password }"
               />
-              <button type="button" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600" @click="showPassword = !showPassword">
-                <EyeOff v-if="showPassword" class="h-4 w-4" />
-                <Eye v-else class="h-4 w-4" />
-              </button>
+              <ShowPassword v-model="showPassword" />
             </div>
             <p v-if="errors.password" class="mt-1 text-xs text-red-600">{{ errors.password }}</p>
           </div>

@@ -1,14 +1,15 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
-import type { AuthTokens, LoginRequest, RegisterRequest, User } from '@/types'
+import { ref, computed, watch } from 'vue'
+import type { ApiError, AuthTokens, LoginRequest, RegisterRequest, User } from '@/types'
 import { authApi } from '@/api/auth'
-import { storeTokens, getStoredTokens, clearTokens } from '@/api/client'
+import { storeTokens, getStoredTokens, clearTokens, setSessionUser } from '@/api/client'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<User | null>(null)
   const tokens = ref<AuthTokens | null>(null)
   const loading = ref(false)
   const initialized = ref(false)
+  const unreachable = ref(false) // there is a session, but the server did not say whose it is
   const error = ref<string | null>(null)
 
   const isAuthenticated = computed(() => !!tokens.value?.accessToken && !!user.value)
@@ -24,20 +25,33 @@ export const useAuthStore = defineStore('auth', () => {
       .slice(0, 2)
   })
 
+  watch(user, (u) => setSessionUser(u?.id ?? ''), { flush: 'sync' })
+
+  /** Asks whose session this browser has. Without an answer the tokens stay, and the next call asks again. */
   async function initialize() {
     if (initialized.value) return
+    unreachable.value = false
 
     const stored = getStoredTokens()
     if (stored?.accessToken) {
       tokens.value = stored
       try {
         user.value = await authApi.me()
-      } catch {
-        clearTokens()
+      } catch (err: unknown) {
         tokens.value = null
-        user.value = null
+        if ((err as ApiError).status !== 401) {
+          unreachable.value = true
+          return
+        }
+        clearTokens()
       }
     }
+    initialized.value = true
+  }
+
+  function started(newTokens: AuthTokens) {
+    storeTokens(newTokens)
+    unreachable.value = false
     initialized.value = true
   }
 
@@ -48,7 +62,7 @@ export const useAuthStore = defineStore('auth', () => {
       const response = await authApi.login(credentials)
       tokens.value = response.tokens
       user.value = response.user
-      storeTokens(response.tokens)
+      started(response.tokens)
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       error.value = apiErr.message || 'Login failed'
@@ -65,7 +79,7 @@ export const useAuthStore = defineStore('auth', () => {
       const response = await authApi.register(payload)
       tokens.value = response.tokens
       user.value = response.user
-      storeTokens(response.tokens)
+      started(response.tokens)
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       error.value = apiErr.message || 'Registration failed'
@@ -77,10 +91,12 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** Signs in with tokens obtained elsewhere (social sign-in callback). */
   async function loginWithTokens(t: AuthTokens) {
+    user.value = null
     storeTokens(t)
     tokens.value = t
     try {
       user.value = await authApi.me()
+      started(getStoredTokens() ?? t)
     } catch (err) {
       clearTokens()
       tokens.value = null
@@ -106,15 +122,11 @@ export const useAuthStore = defineStore('auth', () => {
     clearTokens()
   }
 
-  async function refreshToken() {
-    if (!tokens.value?.refreshToken) return
-    try {
-      const newTokens = await authApi.refresh(tokens.value.refreshToken)
-      tokens.value = newTokens
-      storeTokens(newTokens)
-    } catch {
-      await logout()
-    }
+  /** All other sessions end; this one goes on with new tokens. */
+  async function changePassword(currentPassword: string, newPassword: string) {
+    const newTokens = await authApi.changePassword(currentPassword, newPassword)
+    tokens.value = newTokens
+    storeTokens(newTokens)
   }
 
   async function updateProfile(payload: { name?: string; email?: string }) {
@@ -127,6 +139,7 @@ export const useAuthStore = defineStore('auth', () => {
     tokens,
     loading,
     initialized,
+    unreachable,
     error,
     isAuthenticated,
     isAdmin,
@@ -138,7 +151,7 @@ export const useAuthStore = defineStore('auth', () => {
     loginWithTokens,
     logout,
     endSession,
-    refreshToken,
+    changePassword,
     updateProfile,
   }
 })

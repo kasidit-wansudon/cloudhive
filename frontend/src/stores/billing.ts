@@ -45,6 +45,12 @@ export const useBillingStore = defineStore('billing', () => {
     }
   }
 
+  /** Everything the billing page shows. */
+  async function load() {
+    error.value = null
+    await Promise.all([fetchPlans(), fetchSubscription(), fetchInvoices(), fetchUsage()])
+  }
+
   async function subscribe(planId: string, billingCycle: 'monthly' | 'yearly') {
     loading.value = true
     try {
@@ -104,6 +110,7 @@ export const useBillingStore = defineStore('billing', () => {
     isSubscribed,
     isCancelled,
     daysUntilRenewal,
+    load,
     fetchPlans,
     fetchSubscription,
     subscribe,

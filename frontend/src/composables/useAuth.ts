@@ -21,8 +21,9 @@ export function useAuth() {
       success('Welcome back!', `Signed in as ${store.user?.email}`)
       await router.push(afterSignIn(router.currentRoute.value.query.redirect))
     } catch (err: unknown) {
-      const apiErr = err as { message?: string }
-      showError('Login failed', apiErr.message || 'Invalid email or password')
+      const apiErr = err as { message?: string; code?: string }
+      // Asking for the second factor is a step, not a failure.
+      if (apiErr.code !== 'MFA_REQUIRED') showError('Login failed', apiErr.message || 'Invalid email or password')
       throw err
     }
   }

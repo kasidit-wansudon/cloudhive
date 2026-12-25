@@ -14,6 +14,7 @@ export const useTenantStore = defineStore('tenant', () => {
   const invitations = ref<Invitation[]>([])
   const loading = ref(false)
   const loaded = ref(false)
+  const failed = ref('') // why there is no list of organizations
   const membersLoading = ref(false)
   const error = ref<string | null>(null)
 
@@ -48,10 +49,12 @@ export const useTenantStore = defineStore('tenant', () => {
       else tenants.value = (await tenantsApi.list({ pageSize: 100 })).data
 
       const find = (id?: string | null) => tenants.value.find((t) => t.id === id)
+      failed.value = ''
       select(find(localStorage.getItem(CURRENT_TENANT_KEY)) ?? find(user?.tenantId) ?? tenants.value[0] ?? null)
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       error.value = apiErr.message || 'Failed to fetch tenants'
+      if (!currentTenant.value) failed.value = error.value
     } finally {
       loading.value = false
       loaded.value = true
@@ -63,6 +66,7 @@ export const useTenantStore = defineStore('tenant', () => {
     tenants.value = []
     select(null)
     loaded.value = false
+    failed.value = ''
   }
 
   async function fetchTenant(tenantId: string) {
@@ -85,6 +89,7 @@ export const useTenantStore = defineStore('tenant', () => {
   async function fetchMembers() {
     if (!currentTenant.value) return
     membersLoading.value = true
+    error.value = null
     try {
       members.value = await tenantsApi.getMembers(currentTenant.value.id)
     } catch (err: unknown) {
@@ -134,6 +139,7 @@ export const useTenantStore = defineStore('tenant', () => {
     closed,
     loading,
     loaded,
+    failed,
     membersLoading,
     error,
     currentTenantId,

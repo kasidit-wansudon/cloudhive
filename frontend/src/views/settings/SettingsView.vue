@@ -7,6 +7,7 @@ import { authApi } from '@/api/auth'
 import { useNotification } from '@/composables/useNotification'
 import TeamMembers from '@/components/TeamMembers.vue'
 import SuspendedNotice from '@/components/SuspendedNotice.vue'
+import type { ApiError } from '@/types'
 import {
   User,
   Shield,
@@ -84,13 +85,15 @@ async function changePassword() {
 
   passwordLoading.value = true
   try {
-    await authApi.changePassword(passwordForm.currentPassword, passwordForm.newPassword)
-    success('Password changed', 'Your password has been updated successfully.')
+    await authStore.changePassword(passwordForm.currentPassword, passwordForm.newPassword)
+    success('Password changed', 'All other devices have been signed out.')
     passwordForm.currentPassword = ''
     passwordForm.newPassword = ''
     passwordForm.confirmPassword = ''
-  } catch {
-    showError('Password change failed', 'Could not update your password. Check your current password.')
+  } catch (err: unknown) {
+    const { code, message } = err as ApiError
+    if (code === 'INVALID_PASSWORD') passwordErrors.current = 'This is not your current password'
+    else showError('Password change failed', message)
   } finally {
     passwordLoading.value = false
   }
@@ -100,18 +103,20 @@ async function toggleMFA() {
   mfaLoading.value = true
   try {
     if (mfaEnabled.value) {
-      const code = prompt('Enter your MFA code to disable two-factor authentication:')
+      const code = prompt('Enter a code from your authenticator app or a recovery code to disable two-factor authentication:')
       if (!code) { mfaLoading.value = false; return }
-      await authApi.disableMFA(code)
+      await authApi.disableMFA(code.trim())
       mfaEnabled.value = false
+      if (authStore.user) authStore.user.mfaEnabled = false
       mfaSetupData.value = null
       success('MFA disabled', 'Two-factor authentication has been disabled.')
     } else {
       const data = await authApi.setupMFA()
       mfaSetupData.value = data
     }
-  } catch {
-    showError('MFA error', 'Could not update two-factor authentication.')
+  } catch (err: unknown) {
+    const { code, message } = err as ApiError
+    showError('Two-factor authentication not changed', code === 'MFA_INVALID' ? 'This code is wrong or was already used.' : message)
   } finally {
     mfaLoading.value = false
   }
@@ -122,11 +127,13 @@ async function verifyMFA() {
   try {
     await authApi.verifyMFA(mfaCode.value)
     mfaEnabled.value = true
+    if (authStore.user) authStore.user.mfaEnabled = true
     mfaSetupData.value = null
     mfaCode.value = ''
     success('MFA enabled', 'Two-factor authentication is now active.')
-  } catch {
-    showError('Verification failed', 'Invalid code. Please try again.')
+  } catch (err: unknown) {
+    const { code, message } = err as ApiError
+    showError('Verification failed', code === 'MFA_INVALID' ? 'Invalid code. Please try again.' : message)
   } finally {
     mfaLoading.value = false
   }
@@ -221,18 +228,18 @@ const tabs = [
         </div>
         <form @submit.prevent="changePassword" class="mt-4 space-y-4">
           <div>
-            <label class="mb-1.5 block text-sm font-medium text-gray-700">Current password</label>
-            <input v-model="passwordForm.currentPassword" type="password" class="input-field" :class="{ 'border-red-500': passwordErrors.current }" />
+            <label for="current-password" class="mb-1.5 block text-sm font-medium text-gray-700">Current password</label>
+            <input id="current-password" v-model="passwordForm.currentPassword" type="password" autocomplete="current-password" class="input-field" :class="{ 'border-red-500': passwordErrors.current }" />
             <p v-if="passwordErrors.current" class="mt-1 text-xs text-red-600">{{ passwordErrors.current }}</p>
           </div>
           <div>
-            <label class="mb-1.5 block text-sm font-medium text-gray-700">New password</label>
-            <input v-model="passwordForm.newPassword" type="password" class="input-field" :class="{ 'border-red-500': passwordErrors.new }" />
+            <label for="new-password" class="mb-1.5 block text-sm font-medium text-gray-700">New password</label>
+            <input id="new-password" v-model="passwordForm.newPassword" type="password" autocomplete="new-password" class="input-field" :class="{ 'border-red-500': passwordErrors.new }" />
             <p v-if="passwordErrors.new" class="mt-1 text-xs text-red-600">{{ passwordErrors.new }}</p>
           </div>
           <div>
-            <label class="mb-1.5 block text-sm font-medium text-gray-700">Confirm new password</label>
-            <input v-model="passwordForm.confirmPassword" type="password" class="input-field" :class="{ 'border-red-500': passwordErrors.confirm }" />
+            <label for="confirm-new-password" class="mb-1.5 block text-sm font-medium text-gray-700">Confirm new password</label>
+            <input id="confirm-new-password" v-model="passwordForm.confirmPassword" type="password" autocomplete="new-password" class="input-field" :class="{ 'border-red-500': passwordErrors.confirm }" />
             <p v-if="passwordErrors.confirm" class="mt-1 text-xs text-red-600">{{ passwordErrors.confirm }}</p>
           </div>
           <div class="flex justify-end">
@@ -263,9 +270,9 @@ const tabs = [
             </ul>
           </div>
           <div class="mt-4">
-            <label class="mb-1.5 block text-sm font-medium text-brand-900">Enter the 6-digit code from your app:</label>
+            <label for="setup-code" class="mb-1.5 block text-sm font-medium text-brand-900">Enter the 6-digit code from your app:</label>
             <div class="flex gap-3">
-              <input v-model="mfaCode" type="text" maxlength="6" class="input-field w-40 font-mono tracking-widest" placeholder="000000" />
+              <input id="setup-code" v-model="mfaCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" class="input-field w-40 font-mono tracking-widest" placeholder="000000" />
               <button :disabled="mfaLoading || mfaCode.length !== 6" class="btn-primary" @click="verifyMFA">Verify</button>
             </div>
           </div>
@@ -313,10 +320,10 @@ const tabs = [
           other members, make one of them an owner first.
         </p>
         <div class="mt-4">
-          <label class="mb-1.5 block text-sm font-medium text-red-800">
+          <label for="delete-confirm" class="mb-1.5 block text-sm font-medium text-red-800">
             Type <strong>delete my account</strong> to confirm:
           </label>
-          <input v-model="deleteConfirmText" type="text" class="input-field border-red-300 focus:border-red-500 focus:ring-red-500/20" placeholder="delete my account" />
+          <input id="delete-confirm" v-model="deleteConfirmText" type="text" class="input-field border-red-300 focus:border-red-500 focus:ring-red-500/20" placeholder="delete my account" />
         </div>
         <button
           :disabled="deleteConfirmText !== 'delete my account' || deleteLoading"

@@ -1,7 +1,7 @@
 import axios, { type AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
 import type { ApiError, AuthTokens } from '@/types'
 
-const TOKEN_KEY = 'cloudhive_tokens'
+export const TOKEN_KEY = 'cloudhive_tokens'
 
 // Dashboard and billing answer for one organization: the one chosen in the sidebar.
 let requestTenant = ''
@@ -17,21 +17,18 @@ export function onTenantSuspended(handler: (tenantId: string) => void): void {
   tenantSuspended = handler
 }
 
-let isRefreshing = false
-let failedQueue: Array<{
-  resolve: (token: string) => void
-  reject: (error: unknown) => void
-}> = []
+let sessionEnded = () => {}
 
-function processQueue(error: unknown, token: string | null) {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error)
-    } else {
-      prom.resolve(token!)
-    }
-  })
-  failedQueue = []
+/** Calls the handler when the API no longer accepts the session of this browser. */
+export function onSessionEnded(handler: () => void): void {
+  sessionEnded = handler
+}
+
+// The user this tab shows. The tokens are shared by all tabs, so another tab can put in those of somebody else.
+let sessionUser = ''
+
+export function setSessionUser(userId: string): void {
+  sessionUser = userId
 }
 
 export function getStoredTokens(): AuthTokens | null {
@@ -51,6 +48,16 @@ export function clearTokens(): void {
   localStorage.removeItem(TOKEN_KEY)
 }
 
+/** The user the stored tokens belong to, or ''. */
+export function storedUser(): string {
+  try {
+    const payload = getStoredTokens()!.accessToken.split('.')[1]
+    return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))).sub ?? ''
+  } catch {
+    return ''
+  }
+}
+
 const apiClient: AxiosInstance = axios.create({
   baseURL: '/api/v1',
   timeout: 15000,
@@ -63,6 +70,11 @@ apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
     const tokens = getStoredTokens()
     if (tokens?.accessToken) {
+      if (sessionUser && storedUser() !== sessionUser) {
+        // Never act for another account than the one on the page.
+        window.location.reload()
+        throw new axios.AxiosError('Another account signed in in a different tab.', 'SESSION_REPLACED', config)
+      }
       config.headers.Authorization = `Bearer ${tokens.accessToken}`
     }
     if (requestTenant && /^\/(dashboard|billing)/.test(config.url ?? '')) {
@@ -73,60 +85,74 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error),
 )
 
+let renewing: Promise<AuthTokens | null> | null = null
+
+/**
+ * Tokens that work after the given access token was refused; null when the session is over.
+ * A refresh token works once, so only one tab at a time may use it: the others wait and take the result.
+ */
+function renewTokens(refused: string): Promise<AuthTokens | null> {
+  const renew = async (): Promise<AuthTokens | null> => {
+    const stored = getStoredTokens()
+    if (!stored?.refreshToken) return null
+    if (stored.accessToken !== refused) return stored
+    let data: AuthTokens | null = null
+    try {
+      data = (await axios.post<AuthTokens>('/api/v1/auth/refresh', { refreshToken: stored.refreshToken }, { timeout: 15000 })).data
+    } catch (err) {
+      if ((err as AxiosError).response?.status !== 401) throw err // no answer about the session: keep it
+    }
+    // Signed out or signed in again meanwhile: leave that alone.
+    if (getStoredTokens()?.refreshToken !== stored.refreshToken) return getStoredTokens()
+    if (data) storeTokens(data)
+    else clearTokens()
+    return data
+  }
+  const alone = async () => (navigator.locks ? await navigator.locks.request('cloudhive_refresh', renew) : renew())
+  return (renewing ??= alone().finally(() => (renewing = null)))
+}
+
+type ErrorBody = { message?: string; code?: string; details?: Record<string, string[]> }
+
+function toApiError(error: AxiosError<ErrorBody>): ApiError {
+  const { response } = error
+  if (!response) {
+    if (error.code === 'SESSION_REPLACED') return { message: error.message, code: error.code, status: 0 }
+    return { message: 'Could not reach the server. Please check your connection and try again.', code: 'NETWORK_ERROR', status: 0 }
+  }
+  const { code = 'UNKNOWN_ERROR', message, details } = response.data ?? {}
+  return {
+    message:
+      (details && Object.values(details)[0]?.[0]) ||
+      (code !== 'INTERNAL' && message) ||
+      'The server has a problem. Please try again in a moment.',
+    code,
+    status: response.status,
+    details,
+  }
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
-  async (error: AxiosError<{ message?: string; code?: string; details?: Record<string, string[]> }>) => {
+  async (error: AxiosError<ErrorBody>) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
 
     // A 401 from the auth endpoints themselves (bad password, MFA needed) is not an expired session.
     const isAuthEndpoint = /\/auth\/(login|register|refresh|firebase)$/.test(originalRequest?.url ?? '')
 
     if (error.response?.status === 401 && !originalRequest._retry && !isAuthEndpoint) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({
-            resolve: (token: string) => {
-              originalRequest.headers.Authorization = `Bearer ${token}`
-              resolve(apiClient(originalRequest))
-            },
-            reject,
-          })
-        })
-      }
-
       originalRequest._retry = true
-      isRefreshing = true
-
+      let tokens: AuthTokens | null
       try {
-        const tokens = getStoredTokens()
-        if (!tokens?.refreshToken) {
-          throw new Error('No refresh token')
-        }
-
-        const { data } = await axios.post<AuthTokens>('/api/v1/auth/refresh', {
-          refreshToken: tokens.refreshToken,
-        })
-
-        storeTokens(data)
-        processQueue(null, data.accessToken)
-        originalRequest.headers.Authorization = `Bearer ${data.accessToken}`
-        return apiClient(originalRequest)
+        tokens = await renewTokens(String(originalRequest.headers.Authorization ?? '').replace('Bearer ', ''))
       } catch (refreshError) {
-        processQueue(refreshError, null)
-        clearTokens()
-        window.location.href = '/login'
-        return Promise.reject(refreshError)
-      } finally {
-        isRefreshing = false
+        return Promise.reject(toApiError(refreshError as AxiosError<ErrorBody>))
       }
+      if (tokens) return apiClient(originalRequest)
+      if (!originalRequest.url?.endsWith('/auth/logout')) sessionEnded()
     }
 
-    const apiError: ApiError = {
-      message: error.response?.data?.message || error.message || 'An unexpected error occurred',
-      code: error.response?.data?.code || 'UNKNOWN_ERROR',
-      status: error.response?.status || 500,
-      details: error.response?.data?.details,
-    }
+    const apiError = toApiError(error)
 
     if (apiError.code === 'TENANT_SUSPENDED') {
       // The organization this request was for: another one may be chosen by now.

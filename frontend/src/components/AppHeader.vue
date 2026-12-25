@@ -64,7 +64,7 @@ onUnmounted(() => document.removeEventListener('click', closeDropdown))
       <div class="relative" data-user-menu>
         <button
           class="flex items-center gap-2 rounded-lg p-1 transition-colors hover:bg-gray-50"
-          aria-label="Account menu"
+          :aria-label="`${authStore.userInitials} Account menu`"
           @click.stop="showDropdown = !showDropdown"
         >
           <div v-if="authStore.user?.avatarUrl" class="h-8 w-8 overflow-hidden rounded-full">

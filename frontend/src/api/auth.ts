@@ -23,11 +23,6 @@ export const authApi = {
     return data
   },
 
-  async refresh(refreshToken: string): Promise<AuthTokens> {
-    const { data } = await apiClient.post('/auth/refresh', { refreshToken })
-    return data
-  },
-
   async logout(): Promise<void> {
     await apiClient.post('/auth/logout')
   },
@@ -51,12 +46,9 @@ export const authApi = {
     await apiClient.post('/auth/mfa/disable', { code })
   },
 
-  oauthRedirect(provider: 'google' | 'github' | 'microsoft'): void {
-    window.location.href = `/api/v1/auth/oauth/${provider}`
-  },
-
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    await apiClient.put('/auth/password', { currentPassword, newPassword })
+  async changePassword(currentPassword: string, newPassword: string): Promise<AuthTokens> {
+    const { data } = await apiClient.put('/auth/password', { currentPassword, newPassword })
+    return data
   },
 
   async updateProfile(payload: { name?: string; email?: string }): Promise<User> {

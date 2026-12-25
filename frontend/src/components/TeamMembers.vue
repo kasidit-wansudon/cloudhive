@@ -5,6 +5,7 @@ import { useTenantStore } from '@/stores/tenant'
 import { useTenant } from '@/composables/useTenant'
 import { useNotification } from '@/composables/useNotification'
 import { invitationURL } from '@/lib/invitation'
+import TryAgain from '@/components/TryAgain.vue'
 import type { Invitation, NewInvitation, Role, TenantMember } from '@/types'
 import { Copy, Link, Trash2 } from 'lucide-vue-next'
 
@@ -26,11 +27,13 @@ const canManage = computed(() => myRole.value === 'owner' || myRole.value === 'a
 const canEdit = (m: TenantMember) => canManage.value && (m.role !== 'owner' || myRole.value === 'owner')
 const roles = computed(() => (myRole.value === 'owner' ? ['owner', 'admin', 'member', 'viewer'] : ['admin', 'member', 'viewer']))
 
-onMounted(async () => {
+async function load() {
   await store.fetchMembers()
   if (!canManage.value) return
   await store.fetchInvitations().catch((err: unknown) => showError('Invitations not loaded', (err as { message?: string }).message))
-})
+}
+
+onMounted(load)
 
 const formatDate = (date: string) => new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 
@@ -100,7 +103,15 @@ async function remove(m: TenantMember) {
 </script>
 
 <template>
-  <div class="card">
+  <p v-if="!store.currentTenant" class="card text-sm text-gray-600">You do not belong to an organization.</p>
+  <TryAgain
+    v-else-if="store.error && !store.members.length"
+    title="Could not load the team"
+    :message="store.error"
+    :busy="store.membersLoading"
+    @retry="load"
+  />
+  <div v-else class="card">
     <h2 class="text-lg font-semibold text-gray-900">Team of {{ store.currentTenant?.name }}</h2>
     <p v-if="canManage" class="mt-1 text-sm text-gray-500">
       Create a link and pass it on yourself, no e-mail is sent. It is valid for 7 days and lets in the first person who uses it.
@@ -138,7 +149,7 @@ async function remove(m: TenantMember) {
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-medium text-gray-900">
             {{ m.user.name || m.user.email }}
-            <span v-if="m.userId === authStore.user?.id" class="text-gray-400">(you)</span>
+            <span v-if="m.userId === authStore.user?.id" class="text-gray-500">(you)</span>
           </p>
           <p class="truncate text-xs text-gray-500">{{ m.user.email }}</p>
         </div>

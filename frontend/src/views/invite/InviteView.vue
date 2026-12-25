@@ -16,6 +16,7 @@ const { success } = useNotification()
 
 const invitation = ref<InvitationPreview | null>(null)
 const problem = ref('')
+const dead = ref(false) // the link will never work again
 const busy = ref(true)
 
 const messages: Record<string, string> = {
@@ -27,10 +28,11 @@ const messages: Record<string, string> = {
 }
 
 function explain(err: unknown) {
-  const { code } = err as ApiError
-  problem.value = messages[code] ?? 'Could not reach the server. Please try again.'
-  // The link is dead: nothing is left to join or to keep.
-  if (code === 'INVITATION_INVALID' || code === 'INVITATION_EXPIRED') {
+  const { code, message } = err as ApiError
+  problem.value = messages[code] ?? message
+  dead.value = code === 'INVITATION_INVALID' || code === 'INVITATION_EXPIRED'
+  // Nothing is left to join or to keep.
+  if (dead.value) {
     invitation.value = null
     forgetInvitation()
   }
@@ -43,6 +45,7 @@ async function load() {
   problem.value = ''
   invitation.value = null
   try {
+    await authStore.initialize() // asks again when the server did not answer before
     invitation.value = await tenantsApi.lookupInvitation(pendingInvitation())
   } catch (err: unknown) {
     explain(err)
@@ -125,8 +128,9 @@ async function leave() {
 
       <template v-else>
         <h1 class="mt-6 text-2xl font-bold text-gray-900">Invitation not available</h1>
-        <p class="mt-2 text-sm text-gray-600" role="alert">{{ problem }} Ask the person who invited you for a new link.</p>
-        <button class="btn-primary mt-6 w-full" @click="leave">{{ authStore.isAuthenticated ? 'Go to the dashboard' : 'Go to the home page' }}</button>
+        <p class="mt-2 text-sm text-gray-600" role="alert">{{ problem }}{{ dead ? ' Ask the person who invited you for a new link.' : '' }}</p>
+        <button v-if="!dead" class="btn-primary mt-6 w-full" @click="load">Try again</button>
+        <button class="mt-6 w-full" :class="dead ? 'btn-primary' : 'btn-secondary'" @click="leave">{{ authStore.isAuthenticated ? 'Go to the dashboard' : 'Go to the home page' }}</button>
       </template>
     </div>
   </div>

@@ -53,7 +53,7 @@ function handleTenantSwitch(event: Event) {
 </script>
 
 <template>
-  <aside class="fixed inset-y-0 left-0 z-40 flex w-64 flex-shrink-0 flex-col border-r border-gray-200 bg-white transition-transform lg:static lg:translate-x-0">
+  <aside class="fixed inset-y-0 left-0 z-40 flex w-64 flex-shrink-0 flex-col border-r border-gray-200 bg-white transition-[transform,visibility] lg:static lg:translate-x-0">
     <!-- Logo -->
     <div class="flex h-16 items-center gap-2.5 border-b border-gray-200 px-5">
       <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-600 text-white">
@@ -81,7 +81,7 @@ function handleTenantSwitch(event: Event) {
 
       <!-- Admin Section -->
       <div v-if="showAdmin" class="mt-6">
-        <p class="mb-2 px-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
+        <p class="mb-2 px-3 text-xs font-semibold uppercase tracking-wider text-gray-500">
           Administration
         </p>
         <ul class="space-y-1">
@@ -103,9 +103,10 @@ function handleTenantSwitch(event: Event) {
 
     <!-- Tenant Switcher -->
     <div v-if="tenants.length > 1" class="border-t border-gray-200 px-3 py-3">
-      <label class="mb-1 block text-xs font-medium text-gray-500">Workspace</label>
+      <label for="workspace" class="mb-1 block text-xs font-medium text-gray-500">Workspace</label>
       <div class="relative">
         <select
+          id="workspace"
           :value="currentTenant?.id"
           class="w-full appearance-none rounded-lg border border-gray-200 bg-gray-50 py-2 pl-3 pr-8 text-sm font-medium text-gray-700 focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500"
           @change="handleTenantSwitch"
@@ -132,6 +133,7 @@ function handleTenantSwitch(event: Event) {
         <button
           class="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600"
           title="Sign out"
+          aria-label="Sign out"
           @click="logout"
         >
           <LogOut class="h-4 w-4" />

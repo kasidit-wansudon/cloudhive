@@ -4,6 +4,7 @@ import { useBillingStore } from '@/stores/billing'
 import { useTenantStore } from '@/stores/tenant'
 import { billingApi } from '@/api/billing'
 import { useNotification } from '@/composables/useNotification'
+import TryAgain from '@/components/TryAgain.vue'
 import {
   CreditCard,
   Check,
@@ -24,28 +25,16 @@ const loading = ref(true)
 const billingCycle = ref<'monthly' | 'yearly'>('monthly')
 const upgradeLoading = ref<string | null>(null)
 
-onMounted(async () => {
-  try {
-    await Promise.all([
-      billingStore.fetchPlans(),
-      billingStore.fetchSubscription(),
-      billingStore.fetchInvoices(),
-      billingStore.fetchUsage(),
-    ])
-  } finally {
-    loading.value = false
-  }
-})
+const loadError = ref('')
 
-const displayPlans = computed<Plan[]>(() => {
-  if (billingStore.plans.length > 0) return billingStore.plans
-  return [
-    { id: 'free', name: 'Free', tier: 'free', description: 'For individuals and small projects', monthlyPrice: 0, yearlyPrice: 0, features: ['Up to 5 users', '1 GB storage', '1,000 API calls/mo'], limits: { maxUsers: 5, maxStorage: 1, maxApiCalls: 1000, maxProjects: 3 } },
-    { id: 'starter', name: 'Starter', tier: 'starter', description: 'For growing teams', monthlyPrice: 2900, yearlyPrice: 29000, features: ['Up to 25 users', '10 GB storage', '50,000 API calls/mo'], limits: { maxUsers: 25, maxStorage: 10, maxApiCalls: 50000, maxProjects: 20 }, isPopular: true },
-    { id: 'pro', name: 'Professional', tier: 'professional', description: 'For scaling businesses', monthlyPrice: 9900, yearlyPrice: 99000, features: ['Unlimited users', '100 GB storage', '500,000 API calls/mo'], limits: { maxUsers: -1, maxStorage: 100, maxApiCalls: 500000, maxProjects: -1 } },
-    { id: 'enterprise', name: 'Enterprise', tier: 'enterprise', description: 'For large organizations', monthlyPrice: 29900, yearlyPrice: 299000, features: ['Unlimited users', 'Unlimited storage', 'Unlimited API calls'], limits: { maxUsers: -1, maxStorage: -1, maxApiCalls: -1, maxProjects: -1 } },
-  ]
-})
+async function load() {
+  loading.value = true
+  await billingStore.load()
+  loadError.value = billingStore.error ?? ''
+  loading.value = false
+}
+
+onMounted(load)
 
 function planPrice(plan: Plan): string {
   const price = billingCycle.value === 'monthly' ? plan.monthlyPrice : plan.yearlyPrice / 12
@@ -71,8 +60,8 @@ async function handleResume() {
     await billingApi.resumeSubscription()
     await billingStore.fetchSubscription()
     success('Subscription resumed', 'Your plan will renew as usual.')
-  } catch {
-    showError('Resume failed', 'Could not resume subscription. Please try again.')
+  } catch (err: unknown) {
+    showError('Resume failed', (err as { message?: string }).message || 'Could not resume subscription. Please try again.')
   }
 }
 
@@ -81,8 +70,8 @@ async function handleCancel() {
   try {
     await billingStore.cancelSubscription()
     success('Subscription cancelled', 'Your plan will remain active until the end of the current billing period.')
-  } catch {
-    showError('Cancellation failed', 'Could not cancel subscription. Please try again.')
+  } catch (err: unknown) {
+    showError('Cancellation failed', (err as { message?: string }).message || 'Could not cancel subscription. Please try again.')
   }
 }
 
@@ -102,6 +91,14 @@ function formatCurrency(amount: number): string {
       <p class="mt-1 text-sm text-gray-500">This is a demo: a plan starts at once and nothing is charged. Of the limits below, only the number of members is enforced.</p>
     </div>
 
+    <div v-if="loading" class="space-y-8" aria-label="Loading" role="status">
+      <div v-for="height in ['h-32', 'h-28', 'h-80']" :key="height" class="card animate-pulse bg-gray-100" :class="height" />
+    </div>
+
+    <!-- Half of the figures would look like a Free plan with nothing in it. -->
+    <TryAgain v-else-if="loadError" title="Could not load your billing" :message="loadError" @retry="load" />
+
+    <template v-else>
     <!-- Current Plan Card -->
     <div class="card mb-8">
       <div class="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
@@ -116,7 +113,7 @@ function formatCurrency(amount: number): string {
           <p class="mt-1 text-sm text-gray-500">
             <template v-if="billingStore.subscription">
               {{ billingStore.isCancelled ? 'Cancels' : 'Renews' }} on {{ formatDate(billingStore.subscription.currentPeriodEnd) }}
-              <span v-if="billingStore.daysUntilRenewal !== null" class="text-gray-400">({{ billingStore.daysUntilRenewal }} days)</span>
+              <span v-if="billingStore.daysUntilRenewal !== null" class="text-gray-500">({{ billingStore.daysUntilRenewal }} days)</span>
             </template>
             <template v-else>No active subscription</template>
           </p>
@@ -146,7 +143,7 @@ function formatCurrency(amount: number): string {
               :style="{ width: `${Math.min(item.percentage, 100)}%` }"
             />
           </div>
-          <p v-if="item.percentage > 80" class="flex items-center gap-1 text-xs text-amber-600">
+          <p v-if="item.percentage > 80" class="flex items-center gap-1 text-xs text-amber-700">
             <AlertCircle class="h-3 w-3" /> Approaching limit
           </p>
         </div>
@@ -168,14 +165,14 @@ function formatCurrency(amount: number): string {
             :class="billingCycle === 'yearly' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-600'"
             @click="billingCycle = 'yearly'"
           >
-            Yearly <span class="ml-1 text-xs text-green-600">Save 17%</span>
+            Yearly <span class="ml-1 text-xs text-green-700">Save 17%</span>
           </button>
         </div>
       </div>
 
       <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
         <div
-          v-for="plan in displayPlans"
+          v-for="plan in billingStore.plans"
           :key="plan.id"
           class="relative rounded-xl border-2 bg-white p-6 transition-shadow hover:shadow-md"
           :class="plan.isPopular ? 'border-brand-500 shadow-md' : 'border-gray-200'"
@@ -223,7 +220,7 @@ function formatCurrency(amount: number): string {
       <div class="mb-4 flex items-center justify-between">
         <h2 class="text-lg font-semibold text-gray-900">Invoice History</h2>
       </div>
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Invoices">
         <table class="w-full text-left text-sm">
           <thead>
             <tr class="border-b border-gray-200">
@@ -260,5 +257,6 @@ function formatCurrency(amount: number): string {
         </div>
       </div>
     </div>
+    </template>
   </div>
 </template>
