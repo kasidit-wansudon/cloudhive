@@ -164,7 +164,7 @@ func (a *v1API) createTenant(w http.ResponseWriter, r *http.Request, p *principa
 		a.internal(w, r, err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var id string
 	err = tx.QueryRow(ctx, `INSERT INTO tenants (name, slug) VALUES ($1, $2) RETURNING id`, in.Name, in.Slug).Scan(&id)
 	if isUniqueViolation(err) {
@@ -365,7 +365,7 @@ func (a *v1API) inviteMember(w http.ResponseWriter, r *http.Request, p *principa
 		a.internal(w, r, err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// Unknown emails get a placeholder account (status 'invited', no password);
 	// registering with that email later claims it.
 	var userID string

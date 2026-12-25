@@ -76,18 +76,18 @@ func (a *v1API) register(w http.ResponseWriter, r *http.Request) {
 		a.internal(w, r, err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// An invited user (created by "invite member", no password yet) claims the account on register.
 	var userID string
 	err = tx.QueryRow(ctx,
-		`UPDATE users SET password_hash = $2, first_name = $3, last_name = $4, status = 'active'
+		`UPDATE users SET password_hash = $2, first_name = $3, last_name = $4, status = 'active', last_login_at = NOW()
 		 WHERE email = $1 AND status = 'invited' AND password_hash IS NULL RETURNING id`,
 		in.Email, string(hash), first, last).Scan(&userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = tx.QueryRow(ctx,
-			`INSERT INTO users (email, password_hash, first_name, last_name)
-			 VALUES ($1, $2, $3, $4) RETURNING id`,
+			`INSERT INTO users (email, password_hash, first_name, last_name, last_login_at)
+			 VALUES ($1, $2, $3, $4, NOW()) RETURNING id`,
 			in.Email, string(hash), first, last).Scan(&userID)
 	}
 	if isUniqueViolation(err) {
@@ -404,7 +404,7 @@ func (a *v1API) deleteAccount(w http.ResponseWriter, r *http.Request, p *princip
 		a.internal(w, r, err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// Tenants where this user is the only member go with the account.
 	if _, err = tx.Exec(ctx, `
 		DELETE FROM tenants t WHERE EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id = $1)

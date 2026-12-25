@@ -47,11 +47,11 @@ export async function register(c: Ctx) {
 
   const userStmt = claim
     ? db(c)
-        .prepare(`UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, status = 'active', updated_at = ? WHERE id = ?`)
-        .bind(hash, first, last, ts, userId)
+        .prepare(`UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, status = 'active', last_login_at = ?, updated_at = ? WHERE id = ?`)
+        .bind(hash, first, last, ts, ts, userId)
     : db(c)
-        .prepare(`INSERT INTO users (id, email, password_hash, first_name, last_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .bind(userId, email, hash, first, last, ts, ts)
+        .prepare(`INSERT INTO users (id, email, password_hash, first_name, last_name, last_login_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(userId, email, hash, first, last, ts, ts, ts)
   try {
     await db(c).batch([
       userStmt,

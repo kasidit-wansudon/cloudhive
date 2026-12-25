@@ -154,7 +154,7 @@ func (a *v1API) subscribe(w http.ResponseWriter, r *http.Request, p *principal) 
 		a.internal(w, r, err)
 		return
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err = tx.Exec(ctx, `
 		UPDATE subscriptions SET status = 'canceled', canceled_at = NOW()
 		WHERE tenant_id = $1 AND status IN ('active','trialing','past_due')`, p.TenantID); err != nil {
