@@ -54,7 +54,7 @@ npx wrangler d1 migrations apply cloudhive --remote   # only when worker/migrati
 npm run deploy                                        # builds the frontend, then publishes
 ```
 
-`.github/workflows/deploy.yml` is a separate AWS path. On every push to `main` it tries to build the Docker image and roll it out to an EKS cluster named `cloudhive`. It has nothing to do with the live site, and neither do `deploy/k8s` and `deploy/terraform`.
+`.github/workflows/deploy.yml` is a separate AWS path: it needs an EKS cluster named `cloudhive` and the `AWS_ROLE_ARN` secret, which is not set. It is switched off in GitHub (Actions, Deploy). Pushes run only the checks in `ci.yml`. The live site uses neither this workflow nor `deploy/k8s` and `deploy/terraform`.
 
 ## Configuration
 

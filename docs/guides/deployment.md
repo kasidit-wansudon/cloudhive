@@ -410,7 +410,7 @@ The CI pipeline uses Go 1.22. Test service containers are configured with health
 
 ### Deploy Pipeline (`deploy.yml`)
 
-Triggered on pushes to `main` (deploys to staging) or via manual `workflow_dispatch` (choose staging or production).
+Switched off in GitHub, because the live site runs on Cloudflare and `AWS_ROLE_ARN` is not set. After `gh workflow enable deploy.yml`, start it by hand via `workflow_dispatch` (choose staging or production).
 
 Steps:
 
