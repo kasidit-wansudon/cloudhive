@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { tenantsApi } from '@/api/tenants'
 import { useNotification } from '@/composables/useNotification'
 import type { Tenant, PaginatedResponse } from '@/types'
@@ -22,43 +22,48 @@ const searchQuery = ref('')
 const statusFilter = ref<string>('all')
 const planFilter = ref<string>('all')
 
-const filteredTenants = computed(() => {
-  let result = tenants.value
-  if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase()
-    result = result.filter((t) => t.name.toLowerCase().includes(q) || t.slug.toLowerCase().includes(q))
-  }
-  if (statusFilter.value !== 'all') {
-    result = result.filter((t) => t.status === statusFilter.value)
-  }
-  if (planFilter.value !== 'all') {
-    result = result.filter((t) => t.plan === planFilter.value)
-  }
-  return result
-})
-
 const totalPages = computed(() => Math.ceil(totalTenants.value / pageSize.value))
 
 onMounted(async () => {
   await fetchTenants()
 })
 
+// The server filters: this page holds only a part of the list.
+let typing: ReturnType<typeof setTimeout> | undefined
+function restart(delay: number) {
+  clearTimeout(typing)
+  typing = setTimeout(() => {
+    currentPage.value = 1
+    void fetchTenants()
+  }, delay)
+}
+watch(searchQuery, () => restart(300))
+watch([statusFilter, planFilter], () => restart(0))
+onUnmounted(() => clearTimeout(typing))
+
+let latest = 0
+
 async function fetchTenants() {
+  const request = ++latest
   loading.value = true
   try {
     const response: PaginatedResponse<Tenant> = await tenantsApi.list({
       page: currentPage.value,
       pageSize: pageSize.value,
-      search: searchQuery.value,
+      search: searchQuery.value.trim() || undefined,
+      status: statusFilter.value === 'all' ? undefined : statusFilter.value,
+      plan: planFilter.value === 'all' ? undefined : planFilter.value,
     })
+    if (request !== latest) return // the filters have changed meanwhile
     tenants.value = response.data
     totalTenants.value = response.total
   } catch (err: unknown) {
+    if (request !== latest) return
     tenants.value = []
     totalTenants.value = 0
     showError('Could not load tenants', (err as { message?: string }).message || 'Please try again.')
   } finally {
-    loading.value = false
+    if (request === latest) loading.value = false
   }
 }
 
@@ -103,7 +108,7 @@ function statusBadge(status: string): string {
     <div class="mb-8 flex items-center justify-between">
       <div>
         <h1 class="text-2xl font-bold text-gray-900">Tenants</h1>
-        <p class="mt-1 text-sm text-gray-500">Manage all tenants on the platform. {{ totalTenants }} total tenants.</p>
+        <p class="mt-1 text-sm text-gray-500">Manage all tenants on the platform.</p>
       </div>
     </div>
 
@@ -112,12 +117,12 @@ function statusBadge(status: string): string {
       <div class="flex flex-col gap-4 sm:flex-row sm:items-center">
         <div class="relative flex-1">
           <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <input v-model="searchQuery" type="text" placeholder="Search by name or slug..." class="input-field pl-10" />
+          <input v-model="searchQuery" type="text" placeholder="Search by name or slug..." aria-label="Search by name or slug" class="input-field pl-10" />
         </div>
         <div class="flex gap-3">
           <div class="flex items-center gap-2">
             <Filter class="h-4 w-4 text-gray-400" />
-            <select v-model="statusFilter" class="input-field w-36">
+            <select v-model="statusFilter" aria-label="Status" class="input-field w-36">
               <option value="all">All Statuses</option>
               <option value="active">Active</option>
               <option value="trial">Trial</option>
@@ -125,7 +130,7 @@ function statusBadge(status: string): string {
               <option value="cancelled">Cancelled</option>
             </select>
           </div>
-          <select v-model="planFilter" class="input-field w-36">
+          <select v-model="planFilter" aria-label="Plan" class="input-field w-36">
             <option value="all">All Plans</option>
             <option value="free">Free</option>
             <option value="starter">Starter</option>
@@ -138,7 +143,7 @@ function statusBadge(status: string): string {
 
     <!-- Tenants Table -->
     <div class="card overflow-hidden p-0">
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Tenants">
         <table class="w-full text-left text-sm">
           <thead class="border-b border-gray-200 bg-gray-50">
             <tr>
@@ -159,7 +164,7 @@ function statusBadge(status: string): string {
               <td class="px-6 py-4"><div class="h-4 w-24 rounded bg-gray-200" /></td>
               <td class="px-6 py-4"><div class="h-4 w-8 rounded bg-gray-200" /></td>
             </tr>
-            <tr v-else v-for="tenant in filteredTenants" :key="tenant.id" class="hover:bg-gray-50">
+            <tr v-else v-for="tenant in tenants" :key="tenant.id" class="hover:bg-gray-50">
               <td class="px-6 py-4">
                 <div class="flex items-center gap-3">
                   <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
@@ -192,10 +197,12 @@ function statusBadge(status: string): string {
         </table>
       </div>
 
+      <p v-if="!loading && !tenants.length" class="py-12 text-center text-sm text-gray-500">No tenants found matching your filters.</p>
+
       <!-- Pagination -->
       <div class="flex items-center justify-between border-t border-gray-200 bg-gray-50 px-6 py-3">
         <p class="text-sm text-gray-500">
-          Showing {{ filteredTenants.length }} of {{ totalTenants }} tenants
+          <template v-if="tenants.length">Showing {{ (currentPage - 1) * pageSize + 1 }}-{{ (currentPage - 1) * pageSize + tenants.length }} of {{ totalTenants }} tenants</template>
         </p>
         <div class="flex gap-2">
           <button

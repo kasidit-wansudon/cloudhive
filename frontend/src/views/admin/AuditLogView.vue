@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import type { AuditEntry } from '@/types'
 import { adminApi } from '@/api/admin'
 import {
@@ -59,12 +59,11 @@ const filteredEntries = computed(() => {
     result = result.filter((e) => e.action === actionFilter.value)
   }
   if (dateFrom.value) {
-    const from = new Date(dateFrom.value)
+    const from = new Date(`${dateFrom.value}T00:00:00`) // local time, as the list shows it
     result = result.filter((e) => new Date(e.timestamp) >= from)
   }
   if (dateTo.value) {
-    const to = new Date(dateTo.value)
-    to.setHours(23, 59, 59)
+    const to = new Date(`${dateTo.value}T23:59:59.999`)
     result = result.filter((e) => new Date(e.timestamp) <= to)
   }
   return result
@@ -74,6 +73,8 @@ const paginatedEntries = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredEntries.value.slice(start, start + pageSize.value)
 })
+
+watch([searchQuery, actionFilter, dateFrom, dateTo], () => (currentPage.value = 1))
 
 const totalPages = computed(() => Math.ceil(filteredEntries.value.length / pageSize.value))
 
@@ -88,12 +89,12 @@ function actionIcon(action: string) {
 }
 
 function actionColor(action: string): string {
-  if (action.includes('delete') || action.includes('suspend')) return 'bg-red-100 text-red-600'
-  if (action.includes('removed') || action.includes('mfa_disabled')) return 'bg-red-100 text-red-600'
-  if (action.includes('create') || action.includes('invite') || action.includes('registered')) return 'bg-green-100 text-green-600'
-  if (action.includes('login') || action.includes('mfa') || action.includes('password')) return 'bg-blue-100 text-blue-600'
-  if (action.includes('update') || action.includes('changed') || action.startsWith('billing')) return 'bg-amber-100 text-amber-600'
-  return 'bg-gray-100 text-gray-600'
+  if (action.includes('delete') || action.includes('suspend')) return 'bg-red-100 text-red-700'
+  if (action.includes('removed') || action.includes('mfa_disabled')) return 'bg-red-100 text-red-700'
+  if (action.includes('create') || action.includes('invite') || action.includes('registered')) return 'bg-green-100 text-green-700'
+  if (action.includes('login') || action.includes('mfa') || action.includes('password')) return 'bg-blue-100 text-blue-700'
+  if (action.includes('update') || action.includes('changed') || action.startsWith('billing')) return 'bg-amber-100 text-amber-700'
+  return 'bg-gray-100 text-gray-700'
 }
 
 function formatTimestamp(ts: string): string {
@@ -167,36 +168,36 @@ onMounted(async () => {
     <div class="card mb-6">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-end">
         <div class="flex-1">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">Search</label>
+          <label for="audit-search" class="mb-1.5 block text-xs font-medium text-gray-500">Search</label>
           <div class="relative">
             <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input v-model="searchQuery" type="text" placeholder="Search by actor, email, action, or resource..." class="input-field pl-10" />
+            <input id="audit-search" v-model="searchQuery" type="text" placeholder="Search by actor, email, action, or resource..." class="input-field pl-10" />
           </div>
         </div>
         <div class="w-48">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">Action</label>
+          <label for="audit-action" class="mb-1.5 block text-xs font-medium text-gray-500">Action</label>
           <div class="relative">
             <Filter class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <select v-model="actionFilter" class="input-field pl-10">
+            <select id="audit-action" v-model="actionFilter" class="input-field pl-10">
               <option v-for="opt in actionTypes" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </select>
           </div>
         </div>
         <div class="w-44">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">From</label>
+          <label for="audit-from" class="mb-1.5 block text-xs font-medium text-gray-500">From</label>
           <div class="relative">
             <Calendar class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input v-model="dateFrom" type="date" class="input-field pl-10" />
+            <input id="audit-from" v-model="dateFrom" type="date" class="input-field pl-10" />
           </div>
         </div>
         <div class="w-44">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">To</label>
+          <label for="audit-to" class="mb-1.5 block text-xs font-medium text-gray-500">To</label>
           <div class="relative">
             <Calendar class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input v-model="dateTo" type="date" class="input-field pl-10" />
+            <input id="audit-to" v-model="dateTo" type="date" class="input-field pl-10" />
           </div>
         </div>
-        <button class="btn-secondary gap-1 px-3" @click="resetFilters" title="Reset filters">
+        <button class="btn-secondary gap-1 px-3" @click="resetFilters" title="Reset filters" aria-label="Reset filters">
           <RefreshCw class="h-4 w-4" />
         </button>
       </div>
@@ -204,7 +205,7 @@ onMounted(async () => {
 
     <!-- Audit Log Table -->
     <div class="card overflow-hidden p-0">
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Audit log">
         <p v-if="loadError" class="px-6 py-4 text-sm text-red-600">{{ loadError }}</p>
         <table class="w-full text-left text-sm">
           <thead class="border-b border-gray-200 bg-gray-50">
@@ -245,7 +246,7 @@ onMounted(async () => {
               </td>
               <td class="px-6 py-4">
                 <p class="text-gray-900">{{ entry.resource }}</p>
-                <p class="font-mono text-xs text-gray-400">{{ entry.resourceId }}</p>
+                <p class="font-mono text-xs text-gray-500">{{ entry.resourceId }}</p>
               </td>
               <td class="whitespace-nowrap px-6 py-4 font-mono text-xs text-gray-500">{{ entry.ipAddress }}</td>
             </tr>

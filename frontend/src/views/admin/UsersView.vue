@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import type { User } from '@/types'
 import { adminApi } from '@/api/admin'
 import {
@@ -59,6 +59,8 @@ const paginatedUsers = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
   return filteredUsers.value.slice(start, start + pageSize.value)
 })
+
+watch([searchQuery, roleFilter, statusFilter], () => (currentPage.value = 1))
 
 const totalPages = computed(() => Math.ceil(filteredUsers.value.length / pageSize.value))
 
@@ -142,31 +144,31 @@ onMounted(async () => {
     <div class="card mb-6">
       <div class="flex flex-col gap-4 lg:flex-row lg:items-end">
         <div class="flex-1">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">Search</label>
+          <label for="user-search" class="mb-1.5 block text-xs font-medium text-gray-500">Search</label>
           <div class="relative">
             <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <input v-model="searchQuery" type="text" placeholder="Search by name or email..." class="input-field pl-10" />
+            <input id="user-search" v-model="searchQuery" type="text" placeholder="Search by name or email..." class="input-field pl-10" />
           </div>
         </div>
         <div class="w-44">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">Role</label>
+          <label for="user-role" class="mb-1.5 block text-xs font-medium text-gray-500">Role</label>
           <div class="relative">
             <Filter class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <select v-model="roleFilter" class="input-field pl-10">
+            <select id="user-role" v-model="roleFilter" class="input-field pl-10">
               <option v-for="opt in roleOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </select>
           </div>
         </div>
         <div class="w-44">
-          <label class="mb-1.5 block text-xs font-medium text-gray-500">Status</label>
+          <label for="user-status" class="mb-1.5 block text-xs font-medium text-gray-500">Status</label>
           <div class="relative">
             <ChevronDown class="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400 pointer-events-none" />
-            <select v-model="statusFilter" class="input-field pr-10">
+            <select id="user-status" v-model="statusFilter" class="input-field pr-10">
               <option v-for="opt in statusOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </select>
           </div>
         </div>
-        <button class="btn-secondary gap-1 px-3" @click="resetFilters" title="Reset filters">
+        <button class="btn-secondary gap-1 px-3" @click="resetFilters" title="Reset filters" aria-label="Reset filters">
           <RefreshCw class="h-4 w-4" />
         </button>
       </div>
@@ -174,7 +176,7 @@ onMounted(async () => {
 
     <!-- Users Table -->
     <div class="card overflow-hidden p-0">
-      <div class="overflow-x-auto">
+      <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Users">
         <p v-if="loadError" class="px-6 py-4 text-sm text-red-600">{{ loadError }}</p>
         <table class="w-full text-left text-sm">
           <thead class="border-b border-gray-200 bg-gray-50">
@@ -220,8 +222,8 @@ onMounted(async () => {
                 </span>
               </td>
               <td class="px-6 py-4">
-                <Shield v-if="user.mfaEnabled" class="h-4 w-4 text-green-500" />
-                <span v-else class="text-xs text-gray-400">Off</span>
+                <Shield v-if="user.mfaEnabled" class="h-4 w-4 text-green-500" role="img" aria-label="On" />
+                <span v-else class="text-xs text-gray-500">Off</span>
               </td>
               <td class="whitespace-nowrap px-6 py-4 text-gray-500">{{ formatDate(user.createdAt) }}</td>
               <td class="whitespace-nowrap px-6 py-4 text-gray-500">{{ user.lastLoginAt ? formatDate(user.lastLoginAt) : 'Never' }}</td>

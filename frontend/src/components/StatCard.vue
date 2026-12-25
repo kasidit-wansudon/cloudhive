@@ -31,13 +31,13 @@ const formattedTrend = computed(() => {
         <span
           v-if="trend != null"
           class="inline-flex items-center gap-0.5 text-xs font-medium"
-          :class="trendIsPositive ? 'text-green-600' : 'text-red-600'"
+          :class="trendIsPositive ? 'text-green-700' : 'text-red-600'"
         >
           <TrendingUp v-if="trendIsPositive" class="h-3.5 w-3.5" />
           <TrendingDown v-else class="h-3.5 w-3.5" />
           {{ formattedTrend }}
         </span>
-        <span v-if="trendLabel" class="text-xs text-gray-400">{{ trendLabel }}</span>
+        <span v-if="trendLabel" class="text-xs text-gray-500">{{ trendLabel }}</span>
       </div>
     </div>
   </div>

@@ -63,9 +63,9 @@ function statusIcon(status: string) {
 
 function statusColor(status: string): string {
   switch (status) {
-    case 'healthy': return 'text-green-500'
-    case 'degraded': return 'text-yellow-500'
-    case 'down': return 'text-red-500'
+    case 'healthy': return 'text-green-700'
+    case 'degraded': return 'text-yellow-700'
+    case 'down': return 'text-red-600'
     default: return 'text-gray-500'
   }
 }
@@ -167,10 +167,10 @@ onMounted(async () => {
 
         <div class="relative mb-4">
           <Search class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-          <input v-model="searchQuery" type="text" placeholder="Search tenants..." class="input-field pl-10" />
+          <input v-model="searchQuery" type="text" placeholder="Search tenants..." aria-label="Search tenants" class="input-field pl-10" />
         </div>
 
-        <div class="overflow-x-auto">
+        <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Recent tenants">
           <table class="w-full text-left text-sm">
             <thead>
               <tr class="border-b border-gray-200">

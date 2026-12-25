@@ -18,7 +18,7 @@ export interface InviteMemberPayload {
 }
 
 export const tenantsApi = {
-  async list(params?: { page?: number; pageSize?: number; search?: string }): Promise<PaginatedResponse<Tenant>> {
+  async list(params?: { page?: number; pageSize?: number; search?: string; status?: string; plan?: string }): Promise<PaginatedResponse<Tenant>> {
     const { data } = await apiClient.get('/tenants', { params })
     return data
   },
