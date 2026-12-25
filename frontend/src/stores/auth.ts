@@ -95,10 +95,15 @@ export const useAuthStore = defineStore('auth', () => {
     } catch {
       // Proceed with local logout even if API call fails
     } finally {
-      user.value = null
-      tokens.value = null
-      clearTokens()
+      endSession()
     }
+  }
+
+  /** Forgets the session in this browser only. */
+  function endSession() {
+    user.value = null
+    tokens.value = null
+    clearTokens()
   }
 
   async function refreshToken() {
@@ -132,6 +137,7 @@ export const useAuthStore = defineStore('auth', () => {
     register,
     loginWithTokens,
     logout,
+    endSession,
     refreshToken,
     updateProfile,
   }

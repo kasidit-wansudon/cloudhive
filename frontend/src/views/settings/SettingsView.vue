@@ -134,7 +134,7 @@ async function deleteAccount() {
   deleteLoading.value = true
   try {
     await authApi.deleteAccount()
-    await authStore.logout()
+    authStore.endSession() // the API no longer knows this user, so there is nothing to sign out of
     await router.push('/')
     success('Account deleted')
   } catch (err: unknown) {
@@ -278,6 +278,7 @@ const tabs = [
             class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2"
             :class="mfaEnabled ? 'bg-brand-600' : 'bg-gray-200'"
             role="switch"
+            aria-label="Two-factor authentication"
             :aria-checked="mfaEnabled"
             @click="toggleMFA"
           >
