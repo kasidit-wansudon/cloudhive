@@ -142,144 +142,53 @@ After the stack is running:
 
 ## 3. Kubernetes Deployment
 
-### Raw Manifests
+The Helm chart in `deploy/k8s/helm/` runs the API. It is checked with `helm lint`, `helm template` and the Kubernetes schemas, but it has never run on a cluster. PostgreSQL is not part of it: bring your own, for example the RDS instance from section 4.
 
-Kubernetes manifests live in `deploy/k8s/`. Apply them when you need direct control over the cluster state without Helm.
+1. Build the image and push it to your registry. There is no public one.
 
-| File | Description |
-|-------------------|-----------------------------------------------------------|
-| `namespace.yaml` | `cloudhive` namespace with standard Kubernetes labels |
-| `configmap.yaml` | Non-secret configuration (database host, Redis URL, etc.) |
-| `deployment.yaml` | API deployment with 3 replicas, rolling update strategy |
-| `service.yaml` | ClusterIP service mapping port 80 to container port 8080 |
-| `ingress.yaml` | NGINX ingress with TLS via cert-manager, rate limiting |
-| `hpa.yaml` | Horizontal Pod Autoscaler (2-10 replicas) |
+   ```bash
+   docker build -t <registry>/cloudhive:<tag> . && docker push <registry>/cloudhive:<tag>
+   ```
 
-Apply in order:
+2. Create the Secret. The chart does not accept secrets as values.
 
-```bash
-kubectl apply -f deploy/k8s/namespace.yaml
-kubectl apply -f deploy/k8s/configmap.yaml
+   ```bash
+   kubectl create namespace cloudhive
+   kubectl create secret generic cloudhive-secrets --namespace cloudhive \
+     --from-literal=DATABASE_URL='postgres://<user>:<password>@<host>:5432/cloudhive?sslmode=require' \
+     --from-literal=JWT_ACCESS_SECRET="$(openssl rand -hex 32)" \
+     --from-literal=JWT_REFRESH_SECRET="$(openssl rand -hex 32)"
+   ```
 
-# Create the secrets object (not checked into source control)
-kubectl create secret generic cloudhive-secrets \
-  --namespace cloudhive \
-  --from-literal=DB_USER=cloudhive \
-  --from-literal=DB_PASSWORD='<password>' \
-  --from-literal=JWT_SECRET='<random-32-byte-string>' \
-  --from-literal=STRIPE_KEY='<stripe-live-key>' \
-  --from-literal=STRIPE_WEBHOOK_SECRET='<webhook-secret>'
+   If Redis needs a password, add it as `REDIS_PASSWORD`.
 
-kubectl apply -f deploy/k8s/deployment.yaml
-kubectl apply -f deploy/k8s/service.yaml
-kubectl apply -f deploy/k8s/ingress.yaml
-kubectl apply -f deploy/k8s/hpa.yaml
-```
+3. Install. The same command with a new tag updates it.
 
-The deployment spec includes:
+   ```bash
+   helm upgrade --install cloudhive deploy/k8s/helm --namespace cloudhive \
+     --set image.repository=<registry>/cloudhive --set image.tag=<tag> \
+     --set env.CORS_ORIGINS=https://app.example.com \
+     --set ingress.enabled=true --set ingress.host=api.example.com
+   ```
 
-- **Rolling updates** with `maxSurge: 1` and `maxUnavailable: 0` for zero-downtime deploys.
-- **Pod anti-affinity** to spread replicas across nodes.
-- **Topology spread constraints** to distribute pods across availability zones.
-- **Security context** enforcing non-root execution (`runAsUser: 1000`).
-- **Resource limits** of 500m CPU / 512Mi memory per pod, with requests at 100m CPU / 128Mi.
-- **Readiness probe** on `GET /health` (5s initial delay, 10s interval).
-- **Liveness probe** on `GET /health` (15s initial delay, 20s interval).
-- **Pre-stop hook** with a 5-second sleep to allow in-flight requests to drain before the pod receives SIGTERM.
-- **Prometheus annotations** for metrics scraping on port 8080 at `/metrics`.
+What it creates:
 
-The ingress resource is configured for `api.cloudhive.io` with TLS via the `letsencrypt-prod` cluster issuer. It sets security headers (X-Frame-Options, X-Content-Type-Options, X-XSS-Protection, Referrer-Policy) and enforces a rate limit of 100 requests per minute.
+| Object | Details |
+|--------|---------|
+| Deployment `cloudhive-api` | Rolling update without downtime, spread over nodes and zones, non-root, read-only file system. Liveness on `/health`, readiness on `/ready`. An init container runs `cloudhive-migrate up` before each new pod (`migrate: false` turns it off) |
+| Service `cloudhive-api` | Port 80 to 8080 |
+| HorizontalPodAutoscaler | 2 to 10 pods. Needs the metrics server; `autoscaling.enabled=false` gives a fixed `replicaCount` |
+| Ingress | Off by default. Expects an NGINX ingress controller and the certificate in the Secret `cloudhive-tls`; cert-manager can make it, see `ingress.annotations` |
 
-### Helm Chart
+Settings are in `values.yaml` under `env`. `values.schema.json` refuses names the API does not read. Redis and NATS are `off`, because the API runs without them.
 
-The Helm chart at `deploy/k8s/helm/` provides a parameterized deployment with bundled dependencies.
+To see the plain manifests, or to apply them without Helm: `helm template cloudhive deploy/k8s/helm --set image.repository=<registry>/cloudhive`.
 
-**Chart metadata** (`Chart.yaml`):
-
-- Chart version: `0.1.0`, app version: `1.0.0`
-- Requires Kubernetes `>=1.26.0`
-- Sub-chart dependencies: PostgreSQL (Bitnami `~15.0`), Redis (Bitnami `~18.0`), NATS (`~1.1`)
-
-#### Installation
+After a change, check the chart with [kubeconform](https://github.com/yannh/kubeconform):
 
 ```bash
-# Add required Helm repositories
-helm repo add bitnami https://charts.bitnami.com/bitnami
-helm repo add nats https://nats-io.github.io/k8s/helm/charts/
-helm repo update
-
-# Build chart dependencies
-helm dependency build deploy/k8s/helm
-
-# Install with defaults
-helm install cloudhive deploy/k8s/helm \
-  --namespace cloudhive \
-  --create-namespace
-
-# Install with overrides
-helm install cloudhive deploy/k8s/helm \
-  --namespace cloudhive \
-  --create-namespace \
-  --set image.tag=v1.2.0 \
-  --set ingress.hosts[0].host=api.example.com \
-  --set autoscaling.minReplicas=3
-```
-
-#### Upgrading
-
-```bash
-helm upgrade cloudhive deploy/k8s/helm \
-  --namespace cloudhive \
-  --values deploy/k8s/helm/values.yaml \
-  --set image.tag=v1.3.0
-```
-
-The Helm deployment template includes a `checksum/config` pod annotation. When ConfigMap values change, the checksum changes, which triggers a rolling restart of all pods automatically.
-
-#### Key Values
-
-The `values.yaml` file documents every configurable parameter. The most important ones:
-
-```yaml
-# Image configuration
-image:
-  repository: cloudhive/api
-  tag: "latest"
-
-# Replica count (ignored when autoscaling is enabled)
-replicaCount: 3
-
-# Autoscaling
-autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 10
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
-
-# Secrets (reference a pre-existing Kubernetes Secret)
-existingSecret: cloudhive-secrets
-
-# Sub-chart toggles (disable when using external managed services)
-postgresql:
-  enabled: true       # Set to false when using RDS
-redis:
-  enabled: true       # Set to false when using ElastiCache
-nats:
-  enabled: true
-```
-
-When deploying to AWS with Terraform-provisioned RDS and ElastiCache, disable the sub-chart databases and point the environment variables at the managed service endpoints:
-
-```bash
-helm install cloudhive deploy/k8s/helm \
-  --namespace cloudhive \
-  --create-namespace \
-  --set postgresql.enabled=false \
-  --set redis.enabled=false \
-  --set env.DB_HOST=cloudhive-postgres.xxxx.us-east-1.rds.amazonaws.com \
-  --set env.DB_SSL_MODE=require \
-  --set env.REDIS_URL=rediss://cloudhive-redis.xxxx.cache.amazonaws.com:6379/0
+helm lint --strict deploy/k8s/helm --set image.repository=x
+helm template cloudhive deploy/k8s/helm --set image.repository=x --set ingress.enabled=true | kubeconform -strict -summary
 ```
 
 ---
@@ -451,7 +360,7 @@ All configuration is read from environment variables. `.env.example` lists the o
 | `DATABASE_URL` | local PostgreSQL | Connection string for the API and `cmd/migrate` |
 | `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB` | `localhost`, `6379`, --, `0` | `REDIS_HOST=off` runs without Redis |
 | `NATS_URL` | `nats://localhost:4222` | API and job runner; `off` runs the API without NATS |
-| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | public example values | Signing keys. Always set both to long random values on a server |
+| `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | public example values | Signing keys. Outside `development` the API does not start with the example values |
 | `CORS_ORIGINS` | `*` | Allowed origins, separated by commas |
 | `BILLING_PROVIDER` | `local` in development | `local` activates paid plans without a charge |
 | `SHUTDOWN_TIMEOUT_SECONDS` | `15` | Time for open requests at shutdown |
@@ -462,24 +371,7 @@ The Go API has no settings for social sign-in, Stripe or e-mail: those parts are
 
 ### Kubernetes Configuration
 
-> `deploy/k8s` and `deploy/k8s/helm` were never run and still set older variable names (`APP_PORT`, `DB_HOST`, `REDIS_URL`, `JWT_SECRET`). Rename them to the ones above before using them.
-
-In Kubernetes, non-secret values are stored in a ConfigMap (`deploy/k8s/configmap.yaml`) and secrets in a Kubernetes Secret (`cloudhive-secrets`). The deployment references both via `envFrom`:
-
-```yaml
-envFrom:
-  - configMapRef:
-      name: cloudhive-config
-  - secretRef:
-      name: cloudhive-secrets
-```
-
-The production ConfigMap sets several additional tuning parameters not present in the `.env.example`:
-
-- `CORS_ALLOWED_ORIGINS`: Restrict to `https://app.cloudhive.io`
-- `RATE_LIMIT_RPS` / `RATE_LIMIT_BURST`: 100 RPS with burst of 200
-- `GRACEFUL_SHUTDOWN_TIMEOUT`: 30 seconds
-- `LOG_FORMAT`: `json` (for structured log ingestion)
+The Helm chart sets the names above: plain ones from `env` in `values.yaml`, secrets from the Secret `cloudhive-secrets` (section 3).
 
 ---
 
@@ -575,7 +467,7 @@ This creates the schema if it does not exist, sets `search_path` to the tenant s
 
 ### Production Migration Strategy
 
-1. Run migrations as a Kubernetes Job or init container before deploying new application pods.
+1. Run migrations before the new application starts. The Helm chart does it in an init container.
 2. Ensure migrations are backward-compatible: the previous version of the application must work with the new schema. This enables zero-downtime deploys.
 3. For destructive changes (dropping columns, renaming tables), use a two-phase approach: deploy the code that stops using the column first, then deploy the migration that removes it.
 
@@ -595,19 +487,9 @@ The API server exposes two health endpoints:
 The `/ready` endpoint returns HTTP 503 with an error message if any backing service is unreachable. Kubernetes uses these endpoints to manage pod lifecycle:
 
 - **Liveness probe** (`/health`): Restarts the pod if it becomes unresponsive (15s initial delay, 20s interval, 5s timeout).
-- **Readiness probe** (`/health`): Removes the pod from service endpoints during startup or when dependencies are down (5s initial delay, 10s interval, 3s timeout).
+- **Readiness probe** (`/ready`): Removes the pod from service endpoints during startup or when dependencies are down (5s initial delay, 10s interval, 3s timeout).
 
 The Docker image also includes a built-in `HEALTHCHECK` that polls `GET /health` every 30 seconds.
-
-### Prometheus Metrics
-
-Pod annotations enable Prometheus scraping:
-
-```yaml
-prometheus.io/scrape: "true"
-prometheus.io/port: "8080"
-prometheus.io/path: "/metrics"
-```
 
 ### Structured Logging
 
@@ -642,7 +524,7 @@ In the Docker Compose stack, NATS monitoring is available at http://localhost:82
 |--------------------------|---------------------|-------------------------------|
 | API response latency | Application logs | p99 > 500ms |
 | HTTP 5xx error rate | Application logs | > 1% of total requests |
-| Database connection pool | PostgreSQL / pgx | > 80% of `DB_MAX_OPEN_CONNS` |
+| Database connection pool | PostgreSQL / pgx | > 80% of 20 connections per pod |
 | Redis memory usage | Redis `INFO` | > 80% of `maxmemory` (256MB) |
 | NATS consumer lag | NATS monitoring | > 1000 pending messages |
 | Worker job failure rate | Application logs | > 5% of processed jobs |
@@ -655,7 +537,7 @@ In the Docker Compose stack, NATS monitoring is available at http://localhost:82
 
 ### Horizontal Pod Autoscaler
 
-The HPA (`deploy/k8s/hpa.yaml`) automatically scales the API deployment between 2 and 10 replicas based on resource utilization:
+The HPA of the Helm chart automatically scales the API deployment between 2 and 10 replicas based on resource utilization:
 
 - **Scale-up trigger:** CPU utilization > 70% or memory utilization > 80%.
 - **Scale-up policy:** Add up to 2 pods per 60-second window, with a 60-second stabilization period.
@@ -693,26 +575,14 @@ Tune these values based on the number of API replicas. Total connections across 
 
 ### NATS Scaling
 
-NATS is deployed with JetStream enabled for durable message delivery:
+The Helm chart does not contain NATS. If you run one with JetStream for durable message delivery:
 
-- Helm chart defaults: 256 Mi memory storage, 5 Gi file storage.
 - For higher throughput, deploy a NATS cluster (3+ nodes) and increase JetStream storage limits.
 - Monitor consumer lag through the NATS HTTP monitoring endpoint to detect worker bottlenecks.
 
 ### Worker Scaling
 
-The background worker (`cloudhive-worker`) is deployed as a separate workload. Scale it independently from the API:
-
-```bash
-# Scale workers in Kubernetes
-kubectl scale deployment cloudhive-worker --replicas=5 -n cloudhive
-
-# Or via Helm values
-helm upgrade cloudhive deploy/k8s/helm \
-  --set worker.replicaCount=5
-```
-
-Workers are stateless and safe to scale horizontally. NATS JetStream provides consumer groups with automatic load balancing across worker instances.
+The background worker (`cloudhive-worker`) is not part of the Helm chart. Its jobs only write a log line so far.
 
 ### EKS Node Scaling
 
@@ -742,12 +612,10 @@ CloudHive's schema-per-tenant isolation model has implications for scaling:
 
 Before going live, verify every item:
 
-- [ ] `APP_ENV` is set to `production`
-- [ ] `JWT_SECRET` is a cryptographically random string (min 32 bytes)
-- [ ] `DB_SSL_MODE` is set to `require` or `verify-full`
-- [ ] `STRIPE_KEY` uses a live key (not `sk_test_`)
-- [ ] `STRIPE_WEBHOOK_SECRET` matches the production webhook endpoint
-- [ ] `CORS_ALLOWED_ORIGINS` is restricted to your frontend domain
+- [ ] `ENV` is set to `production`
+- [ ] `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are two different random strings (min 32 bytes)
+- [ ] `DATABASE_URL` ends with `sslmode=require` or `verify-full`
+- [ ] `CORS_ORIGINS` is restricted to your frontend domain
 - [ ] Database backups are configured and a restore has been tested
 - [ ] TLS is enabled on all public endpoints (ingress, RDS, ElastiCache)
 - [ ] All migrations have been applied and verified with `cloudhive-migrate status`

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -57,6 +58,19 @@ type appConfig struct {
 	StripeWebhookSecret string
 }
 
+// Public values: with them anybody could sign tokens, so they work only in development.
+const (
+	exampleAccessSecret  = "cloudhive-access-secret-change-me"
+	exampleRefreshSecret = "cloudhive-refresh-secret-change-me"
+)
+
+func (c appConfig) check() error {
+	if c.Env != "development" && (c.JWTAccessSecret == exampleAccessSecret || c.JWTRefreshSecret == exampleRefreshSecret) {
+		return errors.New("JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be set when ENV is not development")
+	}
+	return nil
+}
+
 func loadConfig() appConfig {
 	return appConfig{
 		Port:                envInt("PORT", 8080),
@@ -70,8 +84,8 @@ func loadConfig() appConfig {
 		RedisPassword:       envStr("REDIS_PASSWORD", ""),
 		RedisDB:             envInt("REDIS_DB", 0),
 		NatsURL:             envStr("NATS_URL", "nats://localhost:4222"),
-		JWTAccessSecret:     envStr("JWT_ACCESS_SECRET", "cloudhive-access-secret-change-me"),
-		JWTRefreshSecret:    envStr("JWT_REFRESH_SECRET", "cloudhive-refresh-secret-change-me"),
+		JWTAccessSecret:     envStr("JWT_ACCESS_SECRET", exampleAccessSecret),
+		JWTRefreshSecret:    envStr("JWT_REFRESH_SECRET", exampleRefreshSecret),
 		CORSOrigins:         strings.Split(envStr("CORS_ORIGINS", "*"), ","),
 		BaseDomain:          envStr("BASE_DOMAIN", "cloudhive.io"),
 		ShutdownTimeout:     time.Duration(envInt("SHUTDOWN_TIMEOUT_SECONDS", 15)) * time.Second,
@@ -91,6 +105,9 @@ func main() {
 
 	printBanner(cfg)
 	log.Info("starting CloudHive API server")
+	if err := cfg.check(); err != nil {
+		log.WithError(err).Fatal("invalid configuration")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

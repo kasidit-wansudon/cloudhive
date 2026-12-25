@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": { "type": "object" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string" },
+        "tag": { "type": "string", "minLength": 1 },
+        "pullPolicy": { "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": { "type": "array" },
+    "existingSecret": { "type": "string", "minLength": 1 },
+    "env": {
+      "description": "Names read by cmd/api. Secrets do not belong here but in existingSecret.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ENV": { "type": "string" },
+        "LOG_LEVEL": { "enum": ["debug", "info", "warn", "error"] },
+        "LOG_FORMAT": { "enum": ["json", "console"] },
+        "CORS_ORIGINS": { "type": "string" },
+        "BILLING_PROVIDER": { "type": "string" },
+        "REDIS_HOST": { "type": "string" },
+        "REDIS_PORT": { "type": ["string", "integer"] },
+        "REDIS_DB": { "type": ["string", "integer"] },
+        "NATS_URL": { "type": "string" },
+        "SHUTDOWN_TIMEOUT_SECONDS": { "type": ["string", "integer"] }
+      }
+    },
+    "migrate": { "type": "boolean" },
+    "replicaCount": { "type": "integer", "minimum": 1 },
+    "autoscaling": { "type": "object" },
+    "service": { "type": "object" },
+    "ingress": { "type": "object" },
+    "resources": { "type": "object" }
+  }
+}
