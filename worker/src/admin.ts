@@ -9,7 +9,7 @@ const DAY = 24 * 3600 * 1000
 
 function activityType(action: string): string {
   if (action === 'member.invited') return 'member_invited'
-  if (action === 'user.registered') return 'user_joined'
+  if (action === 'user.registered' || action === 'member.joined') return 'user_joined'
   if (action.startsWith('billing.')) return 'plan_upgraded'
   return 'settings_changed'
 }
@@ -18,6 +18,8 @@ function activityText(action: string, resourceId: string, v: Record<string, unkn
   const s = (k: string) => (typeof v[k] === 'string' ? (v[k] as string) : '')
   switch (action) {
     case 'member.invited': return `Invited ${s('email')} as ${s('role')}`
+    case 'member.joined': return `Joined the team as ${s('role')}`
+    case 'invitation.withdrawn': return `Withdrew the invitation for ${s('email')}`
     case 'member.removed': return 'Removed a member'
     case 'member.role_changed': return `Changed a member's role to ${s('role')}`
     case 'billing.plan_changed': return `Changed plan to ${resourceId}`
@@ -43,7 +45,8 @@ export async function tenantDashboard(c: Ctx) {
       .prepare(`SELECT t.plan,
           (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.status = 'active') AS members,
           (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.last_login_at > ?2) AS active,
-          (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.status = 'invited') AS pending
+          (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.status = 'invited')
+            + (SELECT COUNT(*) FROM invitations i WHERE i.tenant_id = t.id) AS pending
         FROM tenants t WHERE t.id = ?1`)
       .bind(tenantId, since),
     db(c)

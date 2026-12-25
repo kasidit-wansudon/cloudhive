@@ -49,6 +49,31 @@ export interface TenantMember {
   joinedAt: string
 }
 
+export interface Invitation {
+  id: string
+  email: string
+  role: Role
+  status: 'open' | 'expired' | 'no_link'
+  expiresAt?: string
+  createdAt: string
+}
+
+/** The answer to making a link. The token is never shown again. */
+export interface NewInvitation {
+  id: string
+  email: string
+  role: Role
+  token: string
+  expiresAt: string
+}
+
+export interface InvitationPreview {
+  tenantName: string
+  email: string
+  role: Role
+  expiresAt: string
+}
+
 export interface Plan {
   id: string
   name: string

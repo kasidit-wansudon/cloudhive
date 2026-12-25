@@ -2,9 +2,11 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useTenantStore } from '@/stores/tenant'
 import { authApi } from '@/api/auth'
 import { useNotification } from '@/composables/useNotification'
 import TeamMembers from '@/components/TeamMembers.vue'
+import SuspendedNotice from '@/components/SuspendedNotice.vue'
 import {
   User,
   Shield,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 
 const authStore = useAuthStore()
+const tenantStore = useTenantStore()
 const router = useRouter()
 const { success, error: showError } = useNotification()
 
@@ -293,7 +296,8 @@ const tabs = [
 
     <!-- Team Tab -->
     <div v-if="activeTab === 'team'" class="max-w-2xl">
-      <TeamMembers />
+      <SuspendedNotice v-if="tenantStore.closed" />
+      <TeamMembers v-else />
     </div>
 
     <!-- Danger Zone Tab -->

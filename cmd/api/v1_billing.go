@@ -68,6 +68,10 @@ func requireTenant(w http.ResponseWriter, p *principal) bool {
 		writeErr(w, http.StatusBadRequest, "NO_TENANT", "you do not belong to an organization")
 		return false
 	}
+	if p.TenantSuspended && !p.IsPlatformAdmin {
+		writeSuspended(w)
+		return false
+	}
 	return true
 }
 
@@ -288,7 +292,7 @@ func (a *v1API) getUsage(w http.ResponseWriter, r *http.Request, p *principal) {
 	var members, apiCalls int64
 	err := a.db.QueryRow(ctx, `
 		SELECT t.plan,
-		       (SELECT COUNT(*) FROM tenant_members m WHERE m.tenant_id = t.id),
+		       (SELECT COUNT(*) FROM current_members m WHERE m.tenant_id = t.id),
 		       (SELECT COALESCE(SUM(quantity), 0) FROM usage_records u
 		         WHERE u.tenant_id = t.id AND u.metric = 'api_calls' AND u.recorded_at >= date_trunc('month', NOW()))
 		FROM tenants t WHERE t.id = $1`, p.TenantID).Scan(&planID, &members, &apiCalls)

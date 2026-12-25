@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { afterSignIn } from '@/lib/invitation'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -28,7 +29,7 @@ const routes: RouteRecordRaw[] = [
       if (!accessToken || !refreshToken) return { name: 'login', query: { oauth_error: 'failed' } }
       try {
         await useAuthStore().loginWithTokens({ accessToken, refreshToken, expiresAt: Number(f.get('expiresAt')) })
-        return { name: 'dashboard' }
+        return afterSignIn()
       } catch {
         return { name: 'login', query: { oauth_error: 'failed' } }
       }
@@ -39,6 +40,12 @@ const routes: RouteRecordRaw[] = [
     name: 'register',
     component: () => import('@/views/auth/RegisterView.vue'),
     meta: { requiresAuth: false, guestOnly: true, title: 'Create Account' },
+  },
+  {
+    path: '/invite',
+    name: 'invite',
+    component: () => import('@/views/invite/InviteView.vue'),
+    meta: { requiresAuth: false, title: 'Invitation' },
   },
   {
     path: '/dashboard',
@@ -56,7 +63,8 @@ const routes: RouteRecordRaw[] = [
     path: '/settings',
     name: 'settings',
     component: () => import('@/views/settings/SettingsView.vue'),
-    meta: { requiresAuth: true, title: 'Settings' },
+    // account: stays open when the current organization is suspended
+    meta: { requiresAuth: true, account: true, title: 'Settings' },
   },
   {
     path: '/admin',

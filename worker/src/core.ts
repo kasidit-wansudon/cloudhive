@@ -8,6 +8,7 @@ export interface Principal {
   isPlatformAdmin: boolean
   tenantId: string // current tenant ('' if the user belongs to none)
   tenantRole: string
+  tenantSuspended: boolean
 }
 
 export interface Ctx {
@@ -20,13 +21,20 @@ export interface Ctx {
 
 export const db = (c: Ctx) => c.env.DB
 
-export async function memberRole(c: Ctx, tenantId: string, userId: string): Promise<string | null> {
+export async function membership(c: Ctx, tenantId: string, userId: string): Promise<{ role: string; status: string } | null> {
   if (!isUUID(tenantId)) return null
-  const r = await db(c)
-    .prepare('SELECT role FROM tenant_members WHERE tenant_id = ? AND user_id = ?')
+  return db(c)
+    .prepare('SELECT m.role, t.status FROM current_members m JOIN tenants t ON t.id = m.tenant_id WHERE m.tenant_id = ? AND m.user_id = ?')
     .bind(tenantId, userId)
-    .first<{ role: string }>()
-  return r?.role ?? null
+    .first<{ role: string; status: string }>()
+}
+
+export const memberRole = async (c: Ctx, tenantId: string, userId: string): Promise<string | null> =>
+  (await membership(c, tenantId, userId))?.role ?? null
+
+/** A suspended organization is closed to its members; platform admins still get in. */
+export function refuseSuspended(c: Ctx, suspended: boolean): void {
+  if (suspended && !c.p.isPlatformAdmin) fail(403, 'TENANT_SUSPENDED', 'this organization is suspended')
 }
 
 /** Authenticates the bearer token and fills c.p. Re-checks the user on every request. */
@@ -50,15 +58,17 @@ export async function authenticate(c: Ctx): Promise<void> {
     isPlatformAdmin: u!.is_platform_admin === 1,
     tenantId: '',
     tenantRole: '',
+    tenantSuspended: false,
   }
   // X-Tenant-ID overrides the token's tenant, but only for members.
   const header = (c.req.headers.get('X-Tenant-ID') ?? '').trim()
   const tid = header || claims!.tid
   if (tid) {
-    const role = await memberRole(c, tid, p.userId)
-    if (role) {
+    const m = await membership(c, tid, p.userId)
+    if (m) {
       p.tenantId = tid
-      p.tenantRole = role
+      p.tenantRole = m.role
+      p.tenantSuspended = m.status === 'suspended'
     } else if (header && !p.isPlatformAdmin) {
       fail(403, 'FORBIDDEN', 'not a member of this tenant')
     }

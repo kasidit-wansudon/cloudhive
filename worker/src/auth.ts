@@ -6,6 +6,7 @@ import {
 import {
   type Ctx, audit, auditStmt, db, defaultTenant, issueTokens, loadUser, memberRole,
 } from './core'
+import { disableLinks, keepAsInvitations } from './invitations'
 
 const bumpTokenVersion = (c: Ctx, userId: string) =>
   db(c).prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').bind(userId)
@@ -35,26 +36,24 @@ export async function register(c: Ctx) {
     .prepare('SELECT id, status, password_hash FROM users WHERE email = ?')
     .bind(email)
     .first<{ id: string; status: string; password_hash: string | null }>()
-  // An invited placeholder (no password yet) is claimed by registering with its email.
-  const claim = existing && existing.status === 'invited' && !existing.password_hash
-  if (existing && !claim) fail(409, 'EMAIL_TAKEN', 'an account with this email already exists')
+  // Old invitations made an account without a password. A new account takes its place, without its roles.
+  const placeholder = existing && existing.status === 'invited' && !existing.password_hash
+  if (existing && !placeholder) fail(409, 'EMAIL_TAKEN', 'an account with this email already exists')
 
-  const userId = claim ? existing!.id : crypto.randomUUID()
+  const userId = crypto.randomUUID()
   const tenantId = crypto.randomUUID()
   const hash = await hashPassword(password)
   const [first, last] = splitName(name)
   const ts = now()
 
-  const userStmt = claim
-    ? db(c)
-        .prepare(`UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, status = 'active', last_login_at = ?, updated_at = ? WHERE id = ?`)
-        .bind(hash, first, last, ts, ts, userId)
-    : db(c)
-        .prepare(`INSERT INTO users (id, email, password_hash, first_name, last_name, last_login_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-        .bind(userId, email, hash, first, last, ts, ts, ts)
   try {
     await db(c).batch([
-      userStmt,
+      ...(placeholder
+        ? [keepAsInvitations(c, existing!.id), db(c).prepare(`DELETE FROM users WHERE id = ? AND status = 'invited'`).bind(existing!.id)]
+        : []),
+      db(c)
+        .prepare(`INSERT INTO users (id, email, password_hash, first_name, last_name, last_login_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(userId, email, hash, first, last, ts, ts, ts),
       db(c).prepare('INSERT INTO tenants (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(tenantId, tenantName, tenantSlug, ts, ts),
       db(c).prepare(`INSERT INTO tenant_members (tenant_id, user_id, role, joined_at) VALUES (?, ?, 'owner', ?)`).bind(tenantId, userId, ts),
     ])
@@ -215,8 +214,8 @@ export async function deleteAccount(c: Ctx) {
     .prepare(
       `SELECT COUNT(*) AS n FROM tenant_members m
        WHERE m.user_id = ?1 AND m.role = 'owner'
-         AND NOT EXISTS (SELECT 1 FROM tenant_members o WHERE o.tenant_id = m.tenant_id AND o.role = 'owner' AND o.user_id <> ?1)
-         AND EXISTS (SELECT 1 FROM tenant_members x WHERE x.tenant_id = m.tenant_id AND x.user_id <> ?1)`,
+         AND NOT EXISTS (SELECT 1 FROM current_members o WHERE o.tenant_id = m.tenant_id AND o.role = 'owner' AND o.user_id <> ?1)
+         AND EXISTS (SELECT 1 FROM current_members x WHERE x.tenant_id = m.tenant_id AND x.user_id <> ?1)`,
     )
     .bind(id)
     .first<{ n: number }>()
@@ -226,9 +225,10 @@ export async function deleteAccount(c: Ctx) {
     db(c)
       .prepare(
         `DELETE FROM tenants WHERE id IN (SELECT tenant_id FROM tenant_members WHERE user_id = ?1)
-           AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = tenants.id AND m.user_id <> ?1)`,
+           AND NOT EXISTS (SELECT 1 FROM current_members m WHERE m.tenant_id = tenants.id AND m.user_id <> ?1)`,
       )
       .bind(id),
+    disableLinks(c, id),
     db(c).prepare('DELETE FROM users WHERE id = ?').bind(id),
   ])
   return noContent()

@@ -28,7 +28,7 @@ type tenantJSON struct {
 
 const tenantSelect = `SELECT t.id, t.name, t.slug, t.plan, t.status, t.settings, t.created_at, t.updated_at,
 	COALESCE((SELECT m.user_id::text FROM tenant_members m WHERE m.tenant_id = t.id AND m.role = 'owner' ORDER BY m.joined_at LIMIT 1), ''),
-	(SELECT COUNT(*) FROM tenant_members m WHERE m.tenant_id = t.id)
+	(SELECT COUNT(*) FROM current_members m WHERE m.tenant_id = t.id)
 	FROM tenants t`
 
 func scanTenant(row pgx.Row) (*tenantJSON, error) {
@@ -57,7 +57,7 @@ func (a *v1API) tenantAccess(w http.ResponseWriter, r *http.Request, p *principa
 		writeErr(w, http.StatusNotFound, "NOT_FOUND", "tenant not found")
 		return "", "", false
 	}
-	role, err := a.memberRole(r.Context(), tenantID, p.UserID)
+	role, status, err := a.membership(r.Context(), tenantID, p.UserID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if p.IsPlatformAdmin {
 			return tenantID, "platform", true
@@ -67,6 +67,10 @@ func (a *v1API) tenantAccess(w http.ResponseWriter, r *http.Request, p *principa
 	}
 	if err != nil {
 		a.internal(w, r, err)
+		return "", "", false
+	}
+	if status == statusSuspended && !p.IsPlatformAdmin {
+		writeSuspended(w)
 		return "", "", false
 	}
 	if p.IsPlatformAdmin || len(allowed) == 0 {
@@ -110,6 +114,10 @@ func (a *v1API) listTenants(w http.ResponseWriter, r *http.Request, p *principal
 		if err != nil {
 			a.internal(w, r, err)
 			return
+		}
+		if t.Status == statusSuspended && !p.IsPlatformAdmin {
+			// What a member still sees of a suspended organization: enough to name it.
+			t.OwnerID, t.LogoURL, t.Settings, t.UserCount = "", "", map[string]any{}, 0
 		}
 		list = append(list, t)
 	}
@@ -267,7 +275,7 @@ func (a *v1API) setTenantStatus(w http.ResponseWriter, r *http.Request, p *princ
 }
 
 func (a *v1API) suspendTenant(w http.ResponseWriter, r *http.Request, p *principal) {
-	a.setTenantStatus(w, r, p, "suspended")
+	a.setTenantStatus(w, r, p, statusSuspended)
 }
 
 func (a *v1API) activateTenant(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -289,7 +297,7 @@ func (a *v1API) listMembers(w http.ResponseWriter, r *http.Request, p *principal
 		return
 	}
 	ctx := r.Context()
-	rows, err := a.db.Query(ctx, `SELECT m.user_id, m.role, m.joined_at FROM tenant_members m WHERE m.tenant_id = $1 ORDER BY m.joined_at`, id)
+	rows, err := a.db.Query(ctx, `SELECT m.user_id, m.role, m.joined_at FROM current_members m WHERE m.tenant_id = $1 ORDER BY m.joined_at`, id)
 	if err != nil {
 		a.internal(w, r, err)
 		return
@@ -321,83 +329,10 @@ func (a *v1API) listMembers(w http.ResponseWriter, r *http.Request, p *principal
 	writeJSONv1(w, http.StatusOK, list)
 }
 
-func (a *v1API) inviteMember(w http.ResponseWriter, r *http.Request, p *principal) {
-	id, _, ok := a.tenantAccess(w, r, p, "owner", "admin")
-	if !ok {
-		return
-	}
-	var in struct {
-		Email string `json:"email"`
-		Role  string `json:"role"`
-	}
-	if !decodeBody(w, r, &in) {
-		return
-	}
-	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
-	if in.Role == "" {
-		in.Role = "member"
-	}
-	errs := map[string][]string{}
-	if !validEmail(in.Email) {
-		errs["email"] = []string{"a valid email is required"}
-	}
-	if !tenantRoles[in.Role] || in.Role == "owner" {
-		errs["role"] = []string{"role must be admin, member or viewer"}
-	}
-	if len(errs) > 0 {
-		writeValidation(w, errs)
-		return
-	}
-	ctx := r.Context()
-	// Enforce the plan's seat limit.
-	var planID string
-	var members int
-	if err := a.db.QueryRow(ctx, `SELECT plan, (SELECT COUNT(*) FROM tenant_members WHERE tenant_id = $1) FROM tenants WHERE id = $1`, id).Scan(&planID, &members); err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	if plan, ok := findPlan(planID); ok && plan.Limits.MaxUsers > 0 && members >= plan.Limits.MaxUsers {
-		writeErr(w, http.StatusPaymentRequired, "SEAT_LIMIT", "your plan's member limit is reached; upgrade to add more")
-		return
-	}
-	tx, err := a.db.Begin(ctx)
-	if err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// Unknown emails get a placeholder account (status 'invited', no password);
-	// registering with that email later claims it.
-	var userID string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO users (email, status) VALUES ($1, 'invited')
-		ON CONFLICT (email) DO UPDATE SET email = EXCLUDED.email RETURNING id`, in.Email).Scan(&userID)
-	if err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO tenant_members (tenant_id, user_id, role, invited_by) VALUES ($1, $2, $3, $4)`,
-		id, userID, in.Role, p.UserID)
-	if isUniqueViolation(err) {
-		writeErr(w, http.StatusConflict, "ALREADY_MEMBER", "this user is already a member")
-		return
-	}
-	if err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	if err = tx.Commit(ctx); err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	a.audit(ctx, r, id, p.UserID, "member.invited", "tenant_member", userID, in)
-	writeJSONv1(w, http.StatusCreated, map[string]string{"userId": userID, "role": in.Role})
-}
-
 // ownerCount returns how many owners a tenant has.
 func (a *v1API) ownerCount(ctx context.Context, tenantID string) (int, error) {
 	var n int
-	err := a.db.QueryRow(ctx, `SELECT COUNT(*) FROM tenant_members WHERE tenant_id = $1 AND role = 'owner'`, tenantID).Scan(&n)
+	err := a.db.QueryRow(ctx, `SELECT COUNT(*) FROM current_members WHERE tenant_id = $1 AND role = 'owner'`, tenantID).Scan(&n)
 	return n, err
 }
 
@@ -438,6 +373,12 @@ func (a *v1API) updateMemberRole(w http.ResponseWriter, r *http.Request, p *prin
 		a.internal(w, r, err)
 		return
 	}
+	if in.Role != "owner" && in.Role != "admin" {
+		if err := disableLinks(ctx, a.db, target, id); err != nil {
+			a.internal(w, r, err)
+			return
+		}
+	}
 	a.audit(ctx, r, id, p.UserID, "member.role_changed", "tenant_member", target, in)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -470,6 +411,10 @@ func (a *v1API) removeMember(w http.ResponseWriter, r *http.Request, p *principa
 		}
 	}
 	if _, err := a.db.Exec(ctx, `DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`, id, target); err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	if err := disableLinks(ctx, a.db, target, id); err != nil {
 		a.internal(w, r, err)
 		return
 	}

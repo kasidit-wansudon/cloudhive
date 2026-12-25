@@ -114,7 +114,7 @@ function getActivityColor(type: ActivityItem['type']): string {
         </template>
       </StatCard>
 
-      <StatCard label="Pending Invites" :value="dash.pendingInvites.toLocaleString()" trend-label="not yet signed up">
+      <StatCard label="Pending Invites" :value="dash.pendingInvites.toLocaleString()" trend-label="not joined yet">
         <template #icon>
           <Mail class="h-5 w-5" />
         </template>

@@ -78,18 +78,15 @@ func (a *v1API) register(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// An invited user (created by "invite member", no password yet) claims the account on register.
+	if err = replaceInvitedAccount(ctx, tx, in.Email); err != nil {
+		a.internal(w, r, err)
+		return
+	}
 	var userID string
 	err = tx.QueryRow(ctx,
-		`UPDATE users SET password_hash = $2, first_name = $3, last_name = $4, status = 'active', last_login_at = NOW()
-		 WHERE email = $1 AND status = 'invited' AND password_hash IS NULL RETURNING id`,
+		`INSERT INTO users (email, password_hash, first_name, last_name, last_login_at)
+		 VALUES ($1, $2, $3, $4, NOW()) RETURNING id`,
 		in.Email, string(hash), first, last).Scan(&userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx,
-			`INSERT INTO users (email, password_hash, first_name, last_name, last_login_at)
-			 VALUES ($1, $2, $3, $4, NOW()) RETURNING id`,
-			in.Email, string(hash), first, last).Scan(&userID)
-	}
 	if isUniqueViolation(err) {
 		writeErr(w, http.StatusConflict, "EMAIL_TAKEN", "an account with this email already exists")
 		return
@@ -388,8 +385,8 @@ func (a *v1API) deleteAccount(w http.ResponseWriter, r *http.Request, p *princip
 	err := a.db.QueryRow(ctx, `
 		SELECT COUNT(*) FROM tenant_members m
 		WHERE m.user_id = $1 AND m.role = 'owner'
-		  AND NOT EXISTS (SELECT 1 FROM tenant_members o WHERE o.tenant_id = m.tenant_id AND o.role = 'owner' AND o.user_id <> $1)
-		  AND EXISTS (SELECT 1 FROM tenant_members x WHERE x.tenant_id = m.tenant_id AND x.user_id <> $1)`,
+		  AND NOT EXISTS (SELECT 1 FROM current_members o WHERE o.tenant_id = m.tenant_id AND o.role = 'owner' AND o.user_id <> $1)
+		  AND EXISTS (SELECT 1 FROM current_members x WHERE x.tenant_id = m.tenant_id AND x.user_id <> $1)`,
 		p.UserID).Scan(&blocking)
 	if err != nil {
 		a.internal(w, r, err)
@@ -408,7 +405,11 @@ func (a *v1API) deleteAccount(w http.ResponseWriter, r *http.Request, p *princip
 	// Tenants where this user is the only member go with the account.
 	if _, err = tx.Exec(ctx, `
 		DELETE FROM tenants t WHERE EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id = $1)
-		  AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id = t.id AND m.user_id <> $1)`, p.UserID); err != nil {
+		  AND NOT EXISTS (SELECT 1 FROM current_members m WHERE m.tenant_id = t.id AND m.user_id <> $1)`, p.UserID); err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	if err = disableLinks(ctx, tx, p.UserID, ""); err != nil {
 		a.internal(w, r, err)
 		return
 	}

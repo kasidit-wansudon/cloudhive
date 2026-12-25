@@ -205,26 +205,26 @@ async function resolveUser(c: Ctx, provider: string, prof: Profile): Promise<str
     .first<{ id: string; status: string; email_verified: number }>()
   if (existing) {
     if (!mayLink(existing, prof.emailVerified)) throw new OAuthFail('email_in_use')
-    const stmts = [link(existing.id)]
-    if (existing.status === 'invited') {
-      // Accepting an invitation by signing in with the invited address.
-      stmts.push(db(c)
-        .prepare(`UPDATE users SET status = 'active', email_verified = 1, first_name = ?, last_name = ?, updated_at = ? WHERE id = ?`)
-        .bind(first, last, ts, existing.id))
+    if (existing.status !== 'invited') {
+      await link(existing.id).run()
+      return existing.id
     }
-    await db(c).batch(stmts)
-    return existing.id
   }
 
-  // New account with its own workspace, like email sign-up.
-  const userId = crypto.randomUUID()
+  // New account with its own workspace, like email sign-up. An account made by an old invitation
+  // (status 'invited') also keeps its roles: here the provider has proven the address.
+  const userId = existing?.id ?? crypto.randomUUID()
   const tenantId = crypto.randomUUID()
   const base = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'team'
   const slug = `${base.length < 3 ? base + '-ws' : base}-${randomHex(3)}`
   await db(c).batch([
-    db(c)
-      .prepare('INSERT INTO users (id, email, first_name, last_name, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(userId, email, first, last, prof.emailVerified ? 1 : 0, ts, ts),
+    existing
+      ? db(c)
+          .prepare(`UPDATE users SET status = 'active', email_verified = 1, first_name = ?, last_name = ?, updated_at = ? WHERE id = ?`)
+          .bind(first, last, ts, userId)
+      : db(c)
+          .prepare('INSERT INTO users (id, email, first_name, last_name, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .bind(userId, email, first, last, prof.emailVerified ? 1 : 0, ts, ts),
     link(userId),
     db(c).prepare('INSERT INTO tenants (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
       .bind(tenantId, `${first || 'My'}'s workspace`, slug, ts, ts),

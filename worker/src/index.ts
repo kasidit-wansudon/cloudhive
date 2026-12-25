@@ -4,6 +4,7 @@ import { type Env, HttpError, json } from './lib'
 import { type Ctx, authenticate } from './core'
 import * as auth from './auth'
 import * as tenants from './tenants'
+import * as invitations from './invitations'
 import * as billing from './billing'
 import * as admin from './admin'
 import * as oauth from './oauth'
@@ -51,11 +52,17 @@ route('GET', '/tenants/{id}', tenants.getTenant)
 route('PUT', '/tenants/{id}', tenants.updateTenant)
 route('DELETE', '/tenants/{id}', tenants.deleteTenant)
 route('GET', '/tenants/{id}/members', tenants.listMembers)
-route('POST', '/tenants/{id}/members/invite', tenants.inviteMember)
+route('POST', '/tenants/{id}/members/invite', invitations.inviteMember)
 route('PUT', '/tenants/{id}/members/{userID}', tenants.updateMemberRole)
 route('DELETE', '/tenants/{id}/members/{userID}', tenants.removeMember)
+route('GET', '/tenants/{id}/invitations', invitations.listInvitations)
+route('DELETE', '/tenants/{id}/invitations/{invitationID}', invitations.withdrawInvitation)
 route('POST', '/tenants/{id}/suspend', tenants.suspendTenant)
 route('POST', '/tenants/{id}/activate', tenants.activateTenant)
+
+// Invitation links. The token travels in the body, so it never shows up in a log of addresses.
+route('POST', '/invitations/lookup', invitations.lookupInvitation, false)
+route('POST', '/invitations/accept', invitations.acceptInvitation)
 
 // Billing
 route('GET', '/billing/plans', billing.listPlans, false)

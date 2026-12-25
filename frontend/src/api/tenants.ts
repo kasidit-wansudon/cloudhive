@@ -1,5 +1,5 @@
 import apiClient from './client'
-import type { PaginatedResponse, Tenant, TenantMember } from '@/types'
+import type { Invitation, InvitationPreview, NewInvitation, PaginatedResponse, Role, Tenant, TenantMember } from '@/types'
 
 export interface CreateTenantPayload {
   name: string
@@ -47,8 +47,28 @@ export const tenantsApi = {
     return data
   },
 
-  async inviteMember(tenantId: string, payload: InviteMemberPayload): Promise<void> {
-    await apiClient.post(`/tenants/${tenantId}/members/invite`, payload)
+  async inviteMember(tenantId: string, payload: InviteMemberPayload): Promise<NewInvitation> {
+    const { data } = await apiClient.post(`/tenants/${tenantId}/members/invite`, payload)
+    return data
+  },
+
+  async getInvitations(tenantId: string): Promise<Invitation[]> {
+    const { data } = await apiClient.get(`/tenants/${tenantId}/invitations`)
+    return data
+  },
+
+  async withdrawInvitation(tenantId: string, invitationId: string): Promise<void> {
+    await apiClient.delete(`/tenants/${tenantId}/invitations/${invitationId}`)
+  },
+
+  async lookupInvitation(token: string): Promise<InvitationPreview> {
+    const { data } = await apiClient.post('/invitations/lookup', { token })
+    return data
+  },
+
+  async acceptInvitation(token: string): Promise<{ tenantId: string; role: Role }> {
+    const { data } = await apiClient.post('/invitations/accept', { token })
+    return data
   },
 
   async removeMember(tenantId: string, userId: string): Promise<void> {

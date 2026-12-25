@@ -7,7 +7,6 @@ import {
   Search,
   Filter,
   Building2,
-  MoreVertical,
   Ban,
   CheckCircle,
 } from 'lucide-vue-next'
@@ -22,7 +21,6 @@ const pageSize = ref(20)
 const searchQuery = ref('')
 const statusFilter = ref<string>('all')
 const planFilter = ref<string>('all')
-const actionMenuOpen = ref<string | null>(null)
 
 const filteredTenants = computed(() => {
   let result = tenants.value
@@ -65,14 +63,14 @@ async function fetchTenants() {
 }
 
 async function handleSuspend(tenant: Tenant) {
+  if (!confirm(`Suspend ${tenant.name}? Its members lose access to it until you activate it again.`)) return
   try {
     await tenantsApi.suspend(tenant.id)
     tenant.status = 'suspended'
-    success('Tenant suspended', `${tenant.name} has been suspended.`)
+    success('Tenant suspended', `Its members can no longer open ${tenant.name}.`)
   } catch {
     showError('Action failed', `Could not suspend ${tenant.name}.`)
   }
-  actionMenuOpen.value = null
 }
 
 async function handleActivate(tenant: Tenant) {
@@ -83,11 +81,6 @@ async function handleActivate(tenant: Tenant) {
   } catch {
     showError('Action failed', `Could not activate ${tenant.name}.`)
   }
-  actionMenuOpen.value = null
-}
-
-function toggleActionMenu(tenantId: string) {
-  actionMenuOpen.value = actionMenuOpen.value === tenantId ? null : tenantId
 }
 
 function formatDate(date: string): string {
@@ -136,7 +129,7 @@ function statusBadge(status: string): string {
             <option value="all">All Plans</option>
             <option value="free">Free</option>
             <option value="starter">Starter</option>
-            <option value="professional">Professional</option>
+            <option value="pro">Professional</option>
             <option value="enterprise">Enterprise</option>
           </select>
         </div>
@@ -186,21 +179,13 @@ function statusBadge(status: string): string {
               </td>
               <td class="px-6 py-4 text-gray-600">{{ tenant.userCount }}</td>
               <td class="px-6 py-4 text-gray-500">{{ formatDate(tenant.createdAt) }}</td>
-              <td class="relative px-6 py-4">
-                <button class="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600" @click="toggleActionMenu(tenant.id)">
-                  <MoreVertical class="h-4 w-4" />
+              <td class="px-6 py-4">
+                <button v-if="tenant.status === 'suspended'" class="btn-secondary gap-1.5 px-3 py-1.5 text-xs text-green-700" :aria-label="`Activate ${tenant.name}`" @click="handleActivate(tenant)">
+                  <CheckCircle class="h-3.5 w-3.5" /> Activate
                 </button>
-                <div
-                  v-if="actionMenuOpen === tenant.id"
-                  class="absolute right-6 z-10 mt-1 w-48 rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
-                >
-                  <button v-if="tenant.status === 'active' || tenant.status === 'trial'" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-red-600 hover:bg-red-50" @click="handleSuspend(tenant)">
-                    <Ban class="h-4 w-4" /> Suspend
-                  </button>
-                  <button v-if="tenant.status === 'suspended'" class="flex w-full items-center gap-2 px-4 py-2 text-sm text-green-600 hover:bg-green-50" @click="handleActivate(tenant)">
-                    <CheckCircle class="h-4 w-4" /> Activate
-                  </button>
-                </div>
+                <button v-else class="btn-secondary gap-1.5 px-3 py-1.5 text-xs text-red-600" :aria-label="`Suspend ${tenant.name}`" @click="handleSuspend(tenant)">
+                  <Ban class="h-3.5 w-3.5" /> Suspend
+                </button>
               </td>
             </tr>
           </tbody>

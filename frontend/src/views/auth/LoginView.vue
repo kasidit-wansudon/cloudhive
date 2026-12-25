@@ -4,6 +4,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import { useAuthStore } from '@/stores/auth'
 import { authApi } from '@/api/auth'
+import { afterSignIn } from '@/lib/invitation'
 import { firebaseConfigured, googleIdToken } from '@/lib/firebase'
 import { LogIn, Mail, Lock, Eye, EyeOff } from 'lucide-vue-next'
 
@@ -112,8 +113,7 @@ async function finishGoogle() {
     const res = await authApi.firebase(googleToken.value, mfaRequired.value ? form.mfaCode : undefined)
     await authStore.loginWithTokens(res.tokens)
     googleToken.value = ''
-    const redirect = (router.currentRoute.value.query.redirect as string) || '/dashboard'
-    await router.push(redirect)
+    await router.push(afterSignIn(router.currentRoute.value.query.redirect))
   } catch (err: unknown) {
     const code = (err as { code?: string }).code
     if (code === 'MFA_REQUIRED') {

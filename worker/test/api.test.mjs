@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,10 +64,33 @@ async function register(email = `user${++n}@example.com`) {
   return { id: r.body.user.id, email, slug, tenant: r.body.user.tenantId, token: r.body.tokens.accessToken, refresh: r.body.tokens.refreshToken }
 }
 
-/** Adds a registered user to the owner's organization. */
-async function join_(owner, user, role) {
-  const r = await call('POST', `/tenants/${owner.tenant}/members/invite`, { token: owner.token, body: { email: user.email, role } })
+const invite = (owner, email, role = 'member') =>
+  call('POST', `/tenants/${owner.tenant}/members/invite`, { token: owner.token, body: { email, role } })
+
+/** Makes an invitation link and returns its secret token. */
+async function link(owner, email, role) {
+  const r = await invite(owner, email, role)
   assert.equal(r.status, 201, JSON.stringify(r.body))
+  return r.body.token
+}
+
+const accept = (user, token) => call('POST', '/invitations/accept', { token: user.token, body: { token } })
+const lookup = (token) => call('POST', '/invitations/lookup', { body: { token } })
+const invitations = async (owner) => (await call('GET', `/tenants/${owner.tenant}/invitations`, { token: owner.token })).body
+const sql = (command) => d1('execute', 'DB', '--command', command)
+
+/** An invitation as it was before the links: a membership of an account that nobody has registered. */
+function oldInvitation(owner, email, role) {
+  const id = randomUUID()
+  sql(`INSERT INTO users (id, email, status) VALUES ('${id}', '${email}', 'invited');
+       INSERT INTO tenant_members (tenant_id, user_id, role, invited_by) VALUES ('${owner.tenant}', '${id}', '${role}', '${owner.id}')`)
+  return id
+}
+
+/** Brings a registered user into the owner's organization. */
+async function join_(owner, user, role) {
+  const r = await accept(user, await link(owner, user.email, role))
+  assert.equal(r.status, 200, JSON.stringify(r.body))
 }
 
 const expectError = (r, status, code) => assert.deepEqual([r.status, r.body?.code], [status, code])
@@ -170,24 +194,216 @@ test('the dashboard follows the chosen organization', async () => {
 
 test('the free plan stops at 5 members, a paid plan lifts the limit', async () => {
   const owner = await register()
-  const invite = (i) => call('POST', `/tenants/${owner.tenant}/members/invite`, { token: owner.token, body: { email: `seat${i}-${owner.slug}@example.com` } })
-  for (let i = 1; i <= 4; i++) assert.equal((await invite(i)).status, 201)
-  expectError(await invite(5), 402, 'SEAT_LIMIT')
+  const seat = (i) => invite(owner, `seat${i}@example.com`)
+  const tokens = []
+  for (let i = 1; i <= 4; i++) tokens.push((await seat(i)).body.token)
+  expectError(await seat(5), 402, 'SEAT_LIMIT')
+  assert.equal((await seat(4)).status, 201, 'a new link for the same address takes no other seat')
   const sub = await call('POST', '/billing/subscribe', { token: owner.token, body: { planId: 'starter', billingCycle: 'yearly' } })
   assert.equal(sub.body.planId, 'starter')
-  assert.equal((await invite(5)).status, 201)
+  tokens.push((await seat(5)).body.token)
+  assert.equal(tokens.filter(Boolean).length, 5)
   assert.equal((await call('POST', '/billing/subscription/cancel', { token: owner.token })).body.cancelAtPeriodEnd, true)
   assert.equal((await call('POST', '/billing/subscription/resume', { token: owner.token })).body.cancelAtPeriodEnd, false)
+
+  // Links made on the paid plan do not get more people in than the free plan allows.
+  tokens[3] = (await seat(4)).body.token
+  assert.equal((await call('POST', '/billing/subscribe', { token: owner.token, body: { planId: 'free' } })).status, 200)
+  for (let i = 0; i < 4; i++) assert.equal((await accept(await register(), tokens[i])).status, 200)
+  expectError(await accept(await register(), tokens[4]), 402, 'SEAT_LIMIT')
 })
 
-test('an invited address becomes a member after registering', async () => {
+test('an invitation is a link that works once', async () => {
   const owner = await register()
-  const email = 'invited@example.com'
-  await join_(owner, { email }, 'member')
-  expectError(await call('POST', '/auth/login', { body: { email, password: PASSWORD } }), 401, 'INVALID_CREDENTIALS')
-  const u = await register(email)
-  const list = await call('GET', '/tenants', { token: u.token })
-  assert.deepEqual(new Set(list.body.data.map((t) => t.id)), new Set([owner.tenant, u.tenant]))
+  const made = await invite(owner, 'Invited@Example.com', 'viewer')
+  const { token, expiresAt } = made.body
+  assert.match(token, /^[0-9a-f]{64}$/)
+  const days = (Date.parse(expiresAt) - Date.now()) / 86_400_000
+  assert.ok(days > 6.9 && days <= 7, `valid for ${days} days`)
+
+  const list = await invitations(owner)
+  assert.deepEqual(list.map((i) => [i.email, i.role, i.status]), [['invited@example.com', 'viewer', 'open']])
+  assert.ok(!JSON.stringify(list).includes(token), 'the token is shown only once')
+  assert.equal((await call('GET', `/tenants/${owner.tenant}/members`, { token: owner.token })).body.length, 1, 'an invitation is no member')
+
+  const seen = await lookup(token)
+  assert.deepEqual([seen.status, seen.body.tenantName, seen.body.role], [200, owner.slug, 'viewer'])
+  expectError(await call('POST', '/invitations/accept', { body: { token } }), 401, 'UNAUTHORIZED')
+  expectError(await accept(owner, token), 409, 'ALREADY_MEMBER')
+
+  const guest = await register()
+  assert.deepEqual((await accept(guest, token)).body, { tenantId: owner.tenant, role: 'viewer' })
+  assert.equal((await call('GET', `/tenants/${owner.tenant}`, { token: guest.token })).body.userCount, 2)
+  expectError(await accept(await register(), token), 404, 'INVITATION_INVALID')
+  expectError(await lookup(token), 404, 'INVITATION_INVALID')
+  assert.deepEqual(await invitations(owner), [])
+  expectError(await invite(owner, guest.email), 409, 'ALREADY_MEMBER')
+})
+
+test('two people with the same link: only one gets in', async () => {
+  const owner = await register()
+  const token = await link(owner, 'race@example.com')
+  const people = await Promise.all(Array.from({ length: 6 }, () => register()))
+  const results = await Promise.all(people.map((p) => accept(p, token)))
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 404, 404, 404, 404, 404])
+  assert.equal((await call('GET', `/tenants/${owner.tenant}/members`, { token: owner.token })).body.length, 2)
+})
+
+test('knowing the invited address is not enough', async () => {
+  const owner = await register()
+  await link(owner, 'boss@example.com', 'admin')
+  const stranger = await register('boss@example.com')
+  expectError(await call('GET', `/tenants/${owner.tenant}`, { token: stranger.token }), 404, 'NOT_FOUND')
+  for (const token of ['', 'boss@example.com', '0'.repeat(64)]) {
+    expectError(await accept(stranger, token), 404, 'INVITATION_INVALID')
+    expectError(await lookup(token), 404, 'INVITATION_INVALID')
+  }
+  expectError(await call('POST', '/invitations/accept', { token: stranger.token }), 404, 'INVITATION_INVALID')
+})
+
+test('expired, replaced and withdrawn links do not work', async () => {
+  const owner = await register()
+  const guest = await register()
+  const first = await link(owner, 'late@example.com')
+  const second = await link(owner, 'late@example.com', 'admin')
+  expectError(await accept(guest, first), 404, 'INVITATION_INVALID')
+  assert.deepEqual((await invitations(owner)).map((i) => i.role), ['admin'])
+
+  sql(`UPDATE invitations SET expires_at = '2020-01-01T00:00:00.000Z' WHERE tenant_id = '${owner.tenant}'`)
+  expectError(await accept(guest, second), 410, 'INVITATION_EXPIRED')
+  expectError(await lookup(second), 410, 'INVITATION_EXPIRED')
+  assert.deepEqual((await invitations(owner)).map((i) => i.status), ['expired'])
+
+  const third = await link(owner, 'late@example.com')
+  const [i] = await invitations(owner)
+  const path = `/tenants/${owner.tenant}/invitations/${i.id}`
+  expectError(await call('DELETE', path, { token: guest.token }), 404, 'NOT_FOUND')
+  assert.equal((await call('DELETE', path, { token: owner.token })).status, 204)
+  expectError(await call('DELETE', path, { token: owner.token }), 404, 'NOT_FOUND')
+  expectError(await accept(guest, third), 404, 'INVITATION_INVALID')
+})
+
+test('only owners and admins see and make invitations; their links end with their role', async () => {
+  const owner = await register()
+  const admin = await register()
+  const viewer = await register()
+  await join_(owner, admin, 'admin')
+  await join_(owner, viewer, 'viewer')
+  await link(owner, 'secret@example.com')
+  expectError(await call('GET', `/tenants/${owner.tenant}/invitations`, { token: viewer.token }), 403, 'FORBIDDEN')
+
+  const members = `/tenants/${owner.tenant}/members`
+  const made = await call('POST', `${members}/invite`, { token: admin.token, body: { email: 'friend@example.com', role: 'admin' } })
+  assert.equal(made.status, 201)
+  assert.equal((await call('DELETE', `${members}/${admin.id}`, { token: owner.token })).status, 204)
+  expectError(await accept(admin, made.body.token), 404, 'INVITATION_INVALID')
+  assert.deepEqual((await invitations(owner)).map((i) => [i.email, i.status]), [['secret@example.com', 'open'], ['friend@example.com', 'no_link']])
+})
+
+test('an invitation from before the links needs a new link', async () => {
+  const owner = await register()
+  oldInvitation(owner, 'old1@example.com', 'admin')
+  const old2 = oldInvitation(owner, 'old2@example.com', 'member')
+  const state = async () => (await invitations(owner)).map((i) => [i.email, i.role, i.status]).sort()
+  const open = [['old1@example.com', 'admin', 'no_link'], ['old2@example.com', 'member', 'no_link']]
+  assert.deepEqual(await state(), open)
+  assert.equal((await call('GET', `/tenants/${owner.tenant}/members`, { token: owner.token })).body.length, 1)
+  assert.equal((await call('GET', '/dashboard', { token: owner.token })).body.pendingInvites, 2)
+
+  // Registering with the address works, but gives no role; the team still sees the invitation.
+  const stranger = await register('old1@example.com')
+  expectError(await call('GET', `/tenants/${owner.tenant}`, { token: stranger.token }), 404, 'NOT_FOUND')
+  assert.deepEqual(await state(), open)
+
+  assert.equal((await accept(stranger, await link(owner, 'old1@example.com', 'viewer'))).body.role, 'viewer')
+  assert.deepEqual(await state(), open.slice(1))
+  assert.equal((await call('DELETE', `/tenants/${owner.tenant}/invitations/${old2}`, { token: owner.token })).status, 204)
+  assert.deepEqual(await state(), [])
+})
+
+test('a suspended organization is closed to its members until a platform admin lifts it', async () => {
+  const owner = await register()
+  const guest = await register()
+  await join_(owner, guest, 'admin')
+  const token = await link(owner, 'later@example.com')
+  const boss = await register()
+  sql(`UPDATE users SET is_platform_admin = 1 WHERE id = '${boss.id}'`)
+  const org = `/tenants/${owner.tenant}`
+  const routes = [
+    ['GET', org],
+    ['PUT', org, { name: 'renamed' }],
+    ['DELETE', org],
+    ['GET', `${org}/members`],
+    ['POST', `${org}/members/invite`, { email: 'x@example.com' }],
+    ['PUT', `${org}/members/${guest.id}`, { role: 'viewer' }],
+    ['DELETE', `${org}/members/${guest.id}`],
+    ['GET', `${org}/invitations`],
+    ['GET', '/dashboard'],
+    ['GET', '/billing/subscription'],
+    ['POST', '/billing/subscribe', { planId: 'pro' }],
+    ['PUT', '/billing/subscription', { planId: 'pro' }],
+    ['POST', '/billing/subscription/cancel'],
+    ['POST', '/billing/subscription/resume'],
+    ['GET', '/billing/invoices'],
+    ['GET', '/billing/usage'],
+  ]
+  assert.equal((await call('POST', `${org}/suspend`, { token: boss.token })).status, 204)
+  for (const user of [owner, guest]) {
+    for (const [method, path, body] of routes) {
+      const r = await call(method, path, { token: user.token, tenant: owner.tenant, body })
+      assert.deepEqual([method, path, r.status, r.body?.code], [method, path, 403, 'TENANT_SUSPENDED'])
+    }
+    expectError(await call('POST', `${org}/activate`, { token: user.token }), 403, 'FORBIDDEN')
+  }
+  expectError(await call('GET', '/dashboard', { token: owner.token }), 403, 'TENANT_SUSPENDED') // without the header too
+  expectError(await lookup(token), 403, 'TENANT_SUSPENDED')
+  expectError(await accept(await register(), token), 403, 'TENANT_SUSPENDED')
+
+  // The account and the other organizations keep working; the list names the suspended one, no more.
+  assert.equal((await call('GET', '/auth/me', { token: guest.token })).status, 200)
+  assert.equal((await call('GET', '/dashboard', { token: guest.token })).status, 200)
+  const shown = (await call('GET', '/tenants', { token: guest.token })).body.data.find((t) => t.id === owner.tenant)
+  assert.deepEqual([shown.status, shown.name, shown.userCount, shown.ownerId], ['suspended', owner.slug, 0, ''])
+
+  // The platform admin still sees everything and lifts it.
+  assert.equal((await call('GET', `${org}/members`, { token: boss.token })).body.length, 2)
+  assert.equal((await call('POST', `${org}/activate`, { token: boss.token })).status, 204)
+  assert.equal((await call('GET', org, { token: owner.token })).body.name, owner.slug)
+  assert.equal((await call('GET', '/dashboard', { token: guest.token, tenant: owner.tenant })).status, 200)
+  assert.equal((await accept(await register(), token)).status, 200)
+})
+
+test('signing in with GitHub: new account, invited address, address of somebody else', async () => {
+  const signIn = async (email) => {
+    const state = 'state-of-the-test'
+    const r = await fetch(`${BASE}/api/v1/auth/oauth/github/callback?code=${encodeURIComponent(email)}&state=${state}`, {
+      redirect: 'manual', headers: { Cookie: `ch_oauth_state=${state}` },
+    })
+    const to = new URL(r.headers.get('Location'), BASE)
+    return { error: to.searchParams.get('oauth_error'), token: new URLSearchParams(to.hash.slice(1)).get('accessToken') }
+  }
+  const orgs = async (user) => (await call('GET', '/tenants', { token: user.token })).body.data.map((t) => t.id)
+
+  const fresh = await signIn('github1@example.com')
+  assert.equal((await orgs(fresh)).length, 1, 'a new account has its own organization')
+  assert.deepEqual(await orgs(await signIn('github1@example.com')), await orgs(fresh))
+
+  // GitHub has proven the address, so an invitation from before the links still works this way.
+  const owner = await register()
+  oldInvitation(owner, 'github2@example.com', 'member')
+  const invited = await signIn('github2@example.com')
+  const seen = await orgs(invited)
+  assert.deepEqual([seen.length, seen.includes(owner.tenant)], [2, true])
+  assert.deepEqual(await invitations(owner), [])
+
+  // A link counts whatever the way of signing in; without the link the address gives nothing.
+  const token = await link(owner, 'github3@example.com')
+  const third = await signIn('github3@example.com')
+  assert.equal((await orgs(third)).length, 1)
+  assert.equal((await accept(third, token)).status, 200)
+
+  const { email } = await register()
+  assert.equal((await signIn(email)).error, 'email_in_use')
 })
 
 test('a social sign-in never opens an account with an unproven address', () => {

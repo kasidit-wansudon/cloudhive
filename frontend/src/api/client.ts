@@ -10,6 +10,13 @@ export function setRequestTenant(tenantId: string): void {
   requestTenant = tenantId
 }
 
+let tenantSuspended = () => {}
+
+/** Calls the handler when the API answers that the chosen organization is suspended. */
+export function onTenantSuspended(handler: () => void): void {
+  tenantSuspended = handler
+}
+
 let isRefreshing = false
 let failedQueue: Array<{
   resolve: (token: string) => void
@@ -120,6 +127,8 @@ apiClient.interceptors.response.use(
       status: error.response?.status || 500,
       details: error.response?.data?.details,
     }
+
+    if (apiError.code === 'TENANT_SUSPENDED' && !originalRequest?.url?.startsWith('/invitations')) tenantSuspended()
 
     return Promise.reject(apiError)
   },

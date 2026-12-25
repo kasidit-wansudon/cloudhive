@@ -17,6 +17,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -88,9 +91,16 @@ func newTestAPI(t *testing.T) *testAPI {
 type response struct {
 	status int
 	body   map[string]any
+	list   []any
 }
 
 func (a *testAPI) call(method, path, token string, body any) response {
+	a.t.Helper()
+	return a.callIn("", method, path, token, body)
+}
+
+// callIn asks for one organization, as the workspace switch of the frontend does.
+func (a *testAPI) callIn(tenant, method, path, token string, body any) response {
 	a.t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -102,10 +112,14 @@ func (a *testAPI) call(method, path, token string, body any) response {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if tenant != "" {
+		req.Header.Set("X-Tenant-ID", tenant)
+	}
 	rec := httptest.NewRecorder()
 	a.h.ServeHTTP(rec, req)
 	r := response{status: rec.Code}
 	_ = json.Unmarshal(rec.Body.Bytes(), &r.body) // stays nil for lists and empty answers
+	_ = json.Unmarshal(rec.Body.Bytes(), &r.list)
 	return r
 }
 
@@ -139,10 +153,77 @@ func (a *testAPI) register(email string) testUser {
 	return u
 }
 
-func (a *testAPI) join(owner testUser, email, role string) {
+func (a *testAPI) invite(by testUser, tenant, email, role string) response {
 	a.t.Helper()
-	a.want(a.call("POST", "/tenants/"+owner.tenant+"/members/invite", owner.token,
-		map[string]string{"email": email, "role": role}), http.StatusCreated, "")
+	return a.call("POST", "/tenants/"+tenant+"/members/invite", by.token, map[string]string{"email": email, "role": role})
+}
+
+// link makes an invitation link and returns its secret token.
+func (a *testAPI) link(owner testUser, email, role string) string {
+	a.t.Helper()
+	r := a.invite(owner, owner.tenant, email, role)
+	a.want(r, http.StatusCreated, "")
+	token, _ := r.body["token"].(string)
+	return token
+}
+
+func (a *testAPI) accept(u testUser, token string) response {
+	a.t.Helper()
+	return a.call("POST", "/invitations/accept", u.token, map[string]string{"token": token})
+}
+
+func (a *testAPI) lookup(token string) response {
+	a.t.Helper()
+	return a.call("POST", "/invitations/lookup", "", map[string]string{"token": token})
+}
+
+// join brings a registered user into the owner's organization.
+func (a *testAPI) join(owner, u testUser, role string) {
+	a.t.Helper()
+	a.want(a.accept(u, a.link(owner, u.email, role)), http.StatusOK, "")
+}
+
+func (a *testAPI) sql(query string, args ...any) {
+	a.t.Helper()
+	if _, err := a.pool.Exec(context.Background(), query, args...); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// oldInvitation is an invitation as it was before the links: a membership of an account that nobody has registered.
+func (a *testAPI) oldInvitation(owner testUser, email, role string) (id string) {
+	a.t.Helper()
+	if err := a.pool.QueryRow(context.Background(), `INSERT INTO users (email, status) VALUES ($1, 'invited') RETURNING id`, email).Scan(&id); err != nil {
+		a.t.Fatal(err)
+	}
+	a.sql(`INSERT INTO tenant_members (tenant_id, user_id, role, invited_by) VALUES ($1, $2, $3, $4)`, owner.tenant, id, role, owner.id)
+	return id
+}
+
+// invitations lists the open invitations as "address role status".
+func (a *testAPI) invitations(owner testUser) (list []string, ids []string) {
+	a.t.Helper()
+	for _, x := range a.call("GET", "/tenants/"+owner.tenant+"/invitations", owner.token, nil).list {
+		i := x.(map[string]any)
+		list = append(list, fmt.Sprintf("%v %v %v", i["email"], i["role"], i["status"]))
+		ids = append(ids, i["id"].(string))
+	}
+	slices.Sort(list)
+	return list, ids
+}
+
+func (a *testAPI) wantInvitations(owner testUser, want ...string) {
+	a.t.Helper()
+	if got, _ := a.invitations(owner); !slices.Equal(got, want) {
+		a.t.Errorf("invitations = %q, want %q", got, want)
+	}
+}
+
+func (a *testAPI) wantMembers(owner testUser, want int) {
+	a.t.Helper()
+	if got := len(a.call("GET", "/tenants/"+owner.tenant+"/members", owner.token, nil).list); got != want {
+		a.t.Errorf("%d members, want %d", got, want)
+	}
 }
 
 func TestV1(t *testing.T) {
@@ -205,8 +286,8 @@ func TestV1(t *testing.T) {
 
 	run("roles", func() {
 		owner, admin, viewer := a.register(""), a.register(""), a.register("")
-		a.join(owner, admin.email, "admin")
-		a.join(owner, viewer.email, "viewer")
+		a.join(owner, admin, "admin")
+		a.join(owner, viewer, "viewer")
 		org := "/tenants/" + owner.tenant
 		role := func(r string) map[string]string { return map[string]string{"role": r} }
 
@@ -234,22 +315,197 @@ func TestV1(t *testing.T) {
 	run("seat limit of the free plan", func() {
 		owner := a.register("")
 		invite := func(i int) response {
-			return a.call("POST", "/tenants/"+owner.tenant+"/members/invite", owner.token,
-				map[string]string{"email": fmt.Sprintf("seat%d@example.com", i)})
+			return a.invite(owner, owner.tenant, fmt.Sprintf("seat%d@example.com", i), "")
 		}
 		for i := 1; i <= 4; i++ {
 			a.want(invite(i), 201, "")
 		}
 		a.want(invite(5), 402, "SEAT_LIMIT")
+		a.want(invite(4), 201, "") // a new link for the same address takes no other seat
 		a.want(a.call("POST", "/billing/subscribe", owner.token, map[string]string{"planId": "starter"}), 200, "")
 		a.want(invite(5), 201, "")
 	})
 
-	run("an invited address becomes a member after registering", func() {
+	run("an invitation is a link that works once", func() {
 		owner := a.register("")
-		a.join(owner, "invited@example.com", "member")
-		u := a.register("invited@example.com")
-		a.want(a.call("GET", "/tenants/"+owner.tenant, u.token, nil), 200, "")
+		token := a.link(owner, "Invited@Example.com", "viewer")
+		if len(token) != 64 {
+			a.t.Errorf("token %q, want 64 characters", token)
+		}
+		a.wantInvitations(owner, "invited@example.com viewer open")
+		a.wantMembers(owner, 1)
+		seen := a.lookup(token)
+		a.want(seen, 200, "")
+		if seen.body["tenantName"] != owner.slug || seen.body["role"] != "viewer" {
+			a.t.Errorf("lookup = %v", seen.body)
+		}
+		a.want(a.call("POST", "/invitations/accept", "", map[string]string{"token": token}), 401, "UNAUTHORIZED")
+		a.want(a.accept(owner, token), 409, "ALREADY_MEMBER")
+
+		guest := a.register("")
+		a.want(a.accept(guest, token), 200, "")
+		a.want(a.call("GET", "/tenants/"+owner.tenant, guest.token, nil), 200, "")
+		a.want(a.accept(a.register(""), token), 404, "INVITATION_INVALID")
+		a.want(a.lookup(token), 404, "INVITATION_INVALID")
+		a.wantInvitations(owner)
+		a.want(a.invite(owner, owner.tenant, guest.email, "member"), 409, "ALREADY_MEMBER")
+	})
+
+	run("two people with the same link: only one gets in", func() {
+		owner := a.register("")
+		token := a.link(owner, "race@example.com", "member")
+		codes := make([]int, 6)
+		var wg sync.WaitGroup
+		for i := range codes {
+			u := a.register("")
+			wg.Go(func() { codes[i] = a.accept(u, token).status })
+		}
+		wg.Wait()
+		slices.Sort(codes)
+		if !slices.Equal(codes, []int{200, 404, 404, 404, 404, 404}) {
+			a.t.Errorf("answers %v, want one 200", codes)
+		}
+		a.wantMembers(owner, 2)
+	})
+
+	run("the last seat goes to one person only", func() {
+		owner := a.register("")
+		var tokens []string
+		for i := range 4 {
+			tokens = append(tokens, a.link(owner, fmt.Sprintf("last%d@example.com", i), "member"))
+		}
+		for _, token := range tokens[:2] {
+			a.want(a.accept(a.register(""), token), 200, "")
+		}
+		a.sql(`INSERT INTO tenant_members (tenant_id, user_id, role) VALUES ($1, $2, 'member')`, owner.tenant, a.register("").id)
+		codes := make([]int, 2)
+		var wg sync.WaitGroup
+		for i := range codes {
+			u := a.register("")
+			wg.Go(func() { codes[i] = a.accept(u, tokens[2+i]).status })
+		}
+		wg.Wait()
+		slices.Sort(codes)
+		if !slices.Equal(codes, []int{200, 402}) {
+			a.t.Errorf("answers %v, want 200 and 402", codes)
+		}
+		a.wantMembers(owner, 5)
+	})
+
+	run("knowing the invited address is not enough", func() {
+		owner := a.register("")
+		a.link(owner, "boss@example.com", "admin")
+		stranger := a.register("boss@example.com")
+		a.want(a.call("GET", "/tenants/"+owner.tenant, stranger.token, nil), 404, "NOT_FOUND")
+		for _, token := range []string{"", "boss@example.com", strings.Repeat("0", 64)} {
+			a.want(a.accept(stranger, token), 404, "INVITATION_INVALID")
+			a.want(a.lookup(token), 404, "INVITATION_INVALID")
+		}
+	})
+
+	run("expired, replaced and withdrawn links do not work", func() {
+		owner, guest := a.register(""), a.register("")
+		first := a.link(owner, "late@example.com", "member")
+		second := a.link(owner, "late@example.com", "admin")
+		a.want(a.accept(guest, first), 404, "INVITATION_INVALID")
+		a.wantInvitations(owner, "late@example.com admin open")
+
+		a.sql(`UPDATE invitations SET expires_at = NOW() - INTERVAL '1 second' WHERE tenant_id = $1`, owner.tenant)
+		a.want(a.accept(guest, second), 410, "INVITATION_EXPIRED")
+		a.want(a.lookup(second), 410, "INVITATION_EXPIRED")
+		a.wantInvitations(owner, "late@example.com admin expired")
+
+		third := a.link(owner, "late@example.com", "member")
+		_, ids := a.invitations(owner)
+		path := "/tenants/" + owner.tenant + "/invitations/" + ids[0]
+		a.want(a.call("DELETE", path, guest.token, nil), 404, "NOT_FOUND")
+		a.want(a.call("DELETE", path, owner.token, nil), 204, "")
+		a.want(a.call("DELETE", path, owner.token, nil), 404, "NOT_FOUND")
+		a.want(a.accept(guest, third), 404, "INVITATION_INVALID")
+	})
+
+	run("only owners and admins invite; their links end with their role", func() {
+		owner, admin, viewer := a.register(""), a.register(""), a.register("")
+		a.join(owner, admin, "admin")
+		a.join(owner, viewer, "viewer")
+		a.want(a.call("GET", "/tenants/"+owner.tenant+"/invitations", viewer.token, nil), 403, "FORBIDDEN")
+		a.want(a.invite(viewer, owner.tenant, "x@example.com", "member"), 403, "FORBIDDEN")
+		made := a.invite(admin, owner.tenant, "friend@example.com", "admin")
+		a.want(made, 201, "")
+		a.want(a.call("DELETE", "/tenants/"+owner.tenant+"/members/"+admin.id, owner.token, nil), 204, "")
+		a.want(a.accept(admin, made.body["token"].(string)), 404, "INVITATION_INVALID")
+		a.wantInvitations(owner, "friend@example.com admin no_link")
+	})
+
+	run("an invitation from before the links needs a new link", func() {
+		owner := a.register("")
+		a.oldInvitation(owner, "old1@example.com", "admin")
+		old2 := a.oldInvitation(owner, "old2@example.com", "member")
+		open := []string{"old1@example.com admin no_link", "old2@example.com member no_link"}
+		a.wantInvitations(owner, open...)
+		a.wantMembers(owner, 1)
+
+		// Registering with the address works, but gives no role; the team still sees the invitation.
+		stranger := a.register("old1@example.com")
+		a.want(a.call("GET", "/tenants/"+owner.tenant, stranger.token, nil), 404, "NOT_FOUND")
+		a.wantInvitations(owner, open...)
+
+		a.join(owner, stranger, "viewer")
+		a.wantInvitations(owner, open[1])
+		a.want(a.call("DELETE", "/tenants/"+owner.tenant+"/invitations/"+old2, owner.token, nil), 204, "")
+		a.wantInvitations(owner)
+	})
+
+	run("a suspended organization is closed to its members until a platform admin lifts it", func() {
+		owner, guest, boss := a.register(""), a.register(""), a.register("")
+		a.join(owner, guest, "admin")
+		token := a.link(owner, "later@example.com", "member")
+		a.sql(`UPDATE users SET is_platform_admin = TRUE WHERE id = $1`, boss.id)
+		org := "/tenants/" + owner.tenant
+		name := map[string]string{"name": "renamed"}
+		pro := map[string]string{"planId": "pro"}
+		routes := []struct {
+			method, path string
+			body         any
+		}{
+			{"GET", org, nil}, {"PUT", org, name}, {"DELETE", org, nil},
+			{"GET", org + "/members", nil}, {"POST", org + "/members/invite", map[string]string{"email": "x@example.com"}},
+			{"PUT", org + "/members/" + guest.id, map[string]string{"role": "viewer"}}, {"DELETE", org + "/members/" + guest.id, nil},
+			{"GET", org + "/invitations", nil}, {"GET", "/dashboard", nil},
+			{"GET", "/billing/subscription", nil}, {"POST", "/billing/subscribe", pro}, {"PUT", "/billing/subscription", pro},
+			{"POST", "/billing/subscription/cancel", nil}, {"POST", "/billing/subscription/resume", nil},
+			{"GET", "/billing/invoices", nil}, {"GET", "/billing/usage", nil},
+		}
+		a.want(a.call("POST", org+"/suspend", boss.token, nil), 204, "")
+		for _, u := range []testUser{owner, guest} {
+			for _, x := range routes {
+				if r := a.callIn(owner.tenant, x.method, x.path, u.token, x.body); r.status != 403 || r.body["code"] != "TENANT_SUSPENDED" {
+					a.t.Errorf("%s %s: %d %v, want 403 TENANT_SUSPENDED", x.method, x.path, r.status, r.body)
+				}
+			}
+			a.want(a.call("POST", org+"/activate", u.token, nil), 403, "FORBIDDEN")
+		}
+		a.want(a.call("GET", "/dashboard", owner.token, nil), 403, "TENANT_SUSPENDED") // without the header too
+		a.want(a.lookup(token), 403, "TENANT_SUSPENDED")
+		a.want(a.accept(a.register(""), token), 403, "TENANT_SUSPENDED")
+
+		// The account and the other organizations keep working; the list names the suspended one, no more.
+		a.want(a.call("GET", "/auth/me", guest.token, nil), 200, "")
+		a.want(a.call("GET", "/dashboard", guest.token, nil), 200, "")
+		for _, x := range a.call("GET", "/tenants", owner.token, nil).body["data"].([]any) {
+			if t := x.(map[string]any); t["status"] != "suspended" || t["name"] != owner.slug || t["userCount"] != 0.0 || t["ownerId"] != "" {
+				a.t.Errorf("list shows %v", t)
+			}
+		}
+
+		// The platform admin still sees everything and lifts it.
+		if n := len(a.call("GET", org+"/members", boss.token, nil).list); n != 2 {
+			a.t.Errorf("the platform admin sees %d members, want 2", n)
+		}
+		a.want(a.call("POST", org+"/activate", boss.token, nil), 204, "")
+		a.want(a.call("GET", org, owner.token, nil), 200, "")
+		a.want(a.callIn(owner.tenant, "GET", "/dashboard", guest.token, nil), 200, "")
+		a.want(a.accept(a.register(""), token), 200, "")
 	})
 
 	run("the admin area is for platform admins only", func() {
@@ -258,9 +514,7 @@ func TestV1(t *testing.T) {
 		a.want(a.call("GET", "/admin/users", u.token, nil), 403, "FORBIDDEN")
 		a.want(a.call("GET", "/admin/audit", u.token, nil), 403, "FORBIDDEN")
 		a.want(a.call("POST", "/tenants/"+u.tenant+"/suspend", u.token, nil), 403, "FORBIDDEN")
-		if _, err := a.pool.Exec(context.Background(), `UPDATE users SET is_platform_admin = TRUE WHERE id = $1`, u.id); err != nil {
-			a.t.Fatal(err)
-		}
+		a.sql(`UPDATE users SET is_platform_admin = TRUE WHERE id = $1`, u.id)
 		a.want(a.call("POST", "/tenants/"+u.tenant+"/suspend", u.token, nil), 204, "")
 	})
 

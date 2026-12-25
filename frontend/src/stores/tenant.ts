@@ -1,8 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Tenant, TenantMember } from '@/types'
+import type { Invitation, NewInvitation, Tenant, TenantMember } from '@/types'
 import { tenantsApi } from '@/api/tenants'
-import { setRequestTenant } from '@/api/client'
+import { onTenantSuspended, setRequestTenant } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 
 const CURRENT_TENANT_KEY = 'cloudhive_current_tenant'
@@ -11,6 +11,7 @@ export const useTenantStore = defineStore('tenant', () => {
   const tenants = ref<Tenant[]>([])
   const currentTenant = ref<Tenant | null>(null)
   const members = ref<TenantMember[]>([])
+  const invitations = ref<Invitation[]>([])
   const loading = ref(false)
   const loaded = ref(false)
   const membersLoading = ref(false)
@@ -19,10 +20,18 @@ export const useTenantStore = defineStore('tenant', () => {
   const currentTenantId = computed(() => currentTenant.value?.id ?? null)
   const memberCount = computed(() => members.value.length)
   const isTrialing = computed(() => currentTenant.value?.status === 'trial')
+  // A suspended organization is closed to its members, not to platform admins.
+  const closed = computed(() => currentTenant.value?.status === 'suspended' && !useAuthStore().isAdmin)
+
+  // Suspended while its pages were open.
+  onTenantSuspended(() => {
+    if (currentTenant.value) currentTenant.value.status = 'suspended'
+  })
 
   function select(tenant: Tenant | null) {
     currentTenant.value = tenant
     members.value = []
+    invitations.value = []
     setRequestTenant(tenant?.id ?? '')
     if (tenant) localStorage.setItem(CURRENT_TENANT_KEY, tenant.id)
     else localStorage.removeItem(CURRENT_TENANT_KEY)
@@ -85,10 +94,23 @@ export const useTenantStore = defineStore('tenant', () => {
     }
   }
 
-  async function inviteMember(email: string, role: string) {
+  /** For owners and admins only: others get a 403. */
+  async function fetchInvitations() {
     if (!currentTenant.value) return
-    await tenantsApi.inviteMember(currentTenant.value.id, { email, role })
-    await fetchMembers()
+    invitations.value = await tenantsApi.getInvitations(currentTenant.value.id)
+  }
+
+  /** Makes a link; an open invitation for the same address is replaced. */
+  async function inviteMember(email: string, role: string): Promise<NewInvitation> {
+    const made = await tenantsApi.inviteMember(currentTenant.value!.id, { email, role })
+    await fetchInvitations()
+    return made
+  }
+
+  async function withdrawInvitation(invitationId: string) {
+    if (!currentTenant.value) return
+    await tenantsApi.withdrawInvitation(currentTenant.value.id, invitationId)
+    await fetchInvitations()
   }
 
   async function updateMemberRole(userId: string, role: string) {
@@ -100,13 +122,15 @@ export const useTenantStore = defineStore('tenant', () => {
   async function removeMember(userId: string) {
     if (!currentTenant.value) return
     await tenantsApi.removeMember(currentTenant.value.id, userId)
-    await fetchMembers()
+    await Promise.all([fetchMembers(), fetchInvitations()]) // links made by this member stop working
   }
 
   return {
     tenants,
     currentTenant,
     members,
+    invitations,
+    closed,
     loading,
     loaded,
     membersLoading,
@@ -118,7 +142,9 @@ export const useTenantStore = defineStore('tenant', () => {
     fetchTenant,
     switchTenant,
     fetchMembers,
+    fetchInvitations,
     inviteMember,
+    withdrawInvitation,
     updateMemberRole,
     removeMember,
     reset,

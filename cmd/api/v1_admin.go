@@ -93,7 +93,7 @@ func activityType(action string) string {
 	switch action {
 	case "member.invited":
 		return "member_invited"
-	case "user.registered", "user.login":
+	case "user.registered", "user.login", "member.joined":
 		return "user_joined"
 	case "billing.plan_changed", "billing.canceled", "billing.resumed":
 		return "plan_upgraded"
@@ -107,6 +107,10 @@ func activityText(action, resourceID string, newValues map[string]any) string {
 	switch action {
 	case "member.invited":
 		return "Invited " + str("email") + " as " + str("role")
+	case "member.joined":
+		return "Joined the team as " + str("role")
+	case "invitation.withdrawn":
+		return "Withdrew the invitation for " + str("email")
 	case "member.removed":
 		return "Removed a member"
 	case "member.role_changed":
@@ -151,6 +155,7 @@ func (a *v1API) tenantDashboard(w http.ResponseWriter, r *http.Request, p *princ
 		  (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.status = 'active'),
 		  (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.last_login_at > NOW() - INTERVAL '30 days'),
 		  (SELECT COUNT(*) FROM tenant_members m JOIN users u ON u.id = m.user_id WHERE m.tenant_id = t.id AND u.status = 'invited')
+		    + (SELECT COUNT(*) FROM invitations i WHERE i.tenant_id = t.id)
 		FROM tenants t WHERE t.id = $1`, p.TenantID).Scan(&planID, &members, &active30, &pending)
 	if err != nil {
 		a.internal(w, r, err)

@@ -19,11 +19,12 @@ export function useTenant() {
 
   async function inviteMember(email: string, role: string) {
     try {
-      await store.inviteMember(email, role)
-      success('Added to the team', `Invited ${email} as ${role}`)
+      const made = await store.inviteMember(email, role)
+      success('Invitation link ready', `Pass it on to ${email}`)
+      return made
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
-      showError('Invite failed', apiErr.message || 'Could not add this person')
+      showError('Invite failed', apiErr.message || 'Could not invite this person')
       throw err
     }
   }

@@ -1,6 +1,6 @@
-import { body, fail, isUUID, isUniqueViolation, json, noContent, now, pageParams, paginated, slugRe, str, validEmail, validation } from './lib'
-import { type Ctx, audit, auditStmt, db, loadUser, memberRole } from './core'
-import { findPlan } from './billing'
+import { body, fail, isUUID, isUniqueViolation, json, noContent, now, pageParams, paginated, slugRe, str, validation } from './lib'
+import { type Ctx, audit, auditStmt, db, loadUser, memberRole, membership, refuseSuspended } from './core'
+import { disableLinks } from './invitations'
 
 interface TenantRow {
   id: string
@@ -17,7 +17,7 @@ interface TenantRow {
 
 export const tenantSelect = `SELECT t.id, t.name, t.slug, t.plan, t.status, t.settings, t.created_at, t.updated_at,
   (SELECT m.user_id FROM tenant_members m WHERE m.tenant_id = t.id AND m.role = 'owner' ORDER BY m.joined_at LIMIT 1) AS owner_id,
-  (SELECT COUNT(*) FROM tenant_members m WHERE m.tenant_id = t.id) AS user_count
+  (SELECT COUNT(*) FROM current_members m WHERE m.tenant_id = t.id) AS user_count
   FROM tenants t`
 
 export function tenantJSON(t: TenantRow) {
@@ -42,18 +42,24 @@ export function tenantJSON(t: TenantRow) {
   }
 }
 
-const ROLES = new Set(['owner', 'admin', 'member', 'viewer'])
+export const ROLES = new Set(['owner', 'admin', 'member', 'viewer'])
+
+/** What a member still sees of a suspended organization: enough to name it. */
+function closedTenantJSON(t: TenantRow) {
+  return { ...tenantJSON(t), ownerId: '', logoUrl: undefined, settings: {}, userCount: 0 }
+}
 
 /** Resolves the caller's role in tenant {id}; platform admins pass as "platform". */
-async function tenantAccess(c: Ctx, ...allowed: string[]): Promise<{ id: string; role: string }> {
+export async function tenantAccess(c: Ctx, ...allowed: string[]): Promise<{ id: string; role: string }> {
   const id = c.params.id
   if (!isUUID(id)) fail(404, 'NOT_FOUND', 'tenant not found')
-  const role = await memberRole(c, id, c.p.userId)
-  if (!role) {
+  const m = await membership(c, id, c.p.userId)
+  if (!m) {
     if (c.p.isPlatformAdmin) return { id, role: 'platform' }
-    fail(404, 'NOT_FOUND', 'tenant not found')
+    return fail(404, 'NOT_FOUND', 'tenant not found')
   }
-  if (c.p.isPlatformAdmin || !allowed.length || allowed.includes(role!)) return { id, role: role! }
+  refuseSuspended(c, m.status === 'suspended')
+  if (c.p.isPlatformAdmin || !allowed.length || allowed.includes(m.role)) return { id, role: m.role }
   return fail(403, 'FORBIDDEN', 'your role does not allow this action')
 }
 
@@ -79,7 +85,8 @@ export async function listTenants(c: Ctx) {
       .prepare(`${tenantSelect}${where} ORDER BY t.created_at DESC LIMIT ?${n + 1} OFFSET ?${n + 2}`)
       .bind(...args, size, (page - 1) * size),
   ])
-  return json(paginated(rows.results.map(tenantJSON), count.results[0]?.n ?? 0, page, size))
+  const show = (t: TenantRow) => (t.status === 'suspended' && !c.p.isPlatformAdmin ? closedTenantJSON(t) : tenantJSON(t))
+  return json(paginated(rows.results.map(show), count.results[0]?.n ?? 0, page, size))
 }
 
 export async function getTenant(c: Ctx) {
@@ -157,7 +164,7 @@ export const activateTenant = (c: Ctx) => setTenantStatus(c, 'active')
 export async function listMembers(c: Ctx) {
   const { id } = await tenantAccess(c)
   const rows = await db(c)
-    .prepare('SELECT user_id, role, joined_at FROM tenant_members WHERE tenant_id = ? ORDER BY joined_at')
+    .prepare('SELECT user_id, role, joined_at FROM current_members WHERE tenant_id = ? ORDER BY joined_at')
     .bind(id)
     .all<{ user_id: string; role: string; joined_at: string }>()
   const out = []
@@ -167,47 +174,8 @@ export async function listMembers(c: Ctx) {
   return json(out)
 }
 
-export async function inviteMember(c: Ctx) {
-  const { id } = await tenantAccess(c, 'owner', 'admin')
-  const b = await body<Record<string, unknown>>(c.req)
-  const email = str(b.email).trim().toLowerCase()
-  const role = str(b.role) || 'member'
-  const errs: Record<string, string[]> = {}
-  if (!validEmail(email)) errs.email = ['a valid email is required']
-  if (!ROLES.has(role) || role === 'owner') errs.role = ['role must be admin, member or viewer']
-  if (Object.keys(errs).length) validation(errs)
-
-  // Enforce the plan's seat limit.
-  const t = await db(c)
-    .prepare('SELECT plan, (SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ?1) AS n FROM tenants WHERE id = ?1')
-    .bind(id)
-    .first<{ plan: string; n: number }>()
-  const plan = findPlan(t?.plan ?? 'free')
-  if (plan && plan.limits.maxUsers > 0 && (t?.n ?? 0) >= plan.limits.maxUsers) {
-    fail(402, 'SEAT_LIMIT', "your plan's member limit is reached; upgrade to add more")
-  }
-
-  // Unknown emails get a placeholder account (status 'invited', no password);
-  // registering with that email later claims it.
-  await db(c)
-    .prepare(`INSERT INTO users (id, email, status) VALUES (?, ?, 'invited') ON CONFLICT (email) DO NOTHING`)
-    .bind(crypto.randomUUID(), email)
-    .run()
-  const u = await db(c).prepare('SELECT id FROM users WHERE email = ?').bind(email).first<{ id: string }>()
-  try {
-    await db(c).batch([
-      db(c).prepare('INSERT INTO tenant_members (tenant_id, user_id, role, invited_by, joined_at) VALUES (?, ?, ?, ?, ?)').bind(id, u!.id, role, c.p.userId, now()),
-      auditStmt(c, id, c.p.userId, 'member.invited', 'tenant_member', u!.id, { email, role }),
-    ])
-  } catch (e) {
-    if (isUniqueViolation(e)) fail(409, 'ALREADY_MEMBER', 'this user is already a member')
-    throw e
-  }
-  return json({ userId: u!.id, role }, 201)
-}
-
 const ownerCount = async (c: Ctx, tenantId: string) =>
-  (await db(c).prepare(`SELECT COUNT(*) AS n FROM tenant_members WHERE tenant_id = ? AND role = 'owner'`).bind(tenantId).first<{ n: number }>())?.n ?? 0
+  (await db(c).prepare(`SELECT COUNT(*) AS n FROM current_members WHERE tenant_id = ? AND role = 'owner'`).bind(tenantId).first<{ n: number }>())?.n ?? 0
 
 export async function updateMemberRole(c: Ctx) {
   const { id, role: callerRole } = await tenantAccess(c, 'owner', 'admin')
@@ -227,6 +195,7 @@ export async function updateMemberRole(c: Ctx) {
   await db(c).batch([
     db(c).prepare('UPDATE tenant_members SET role = ? WHERE tenant_id = ? AND user_id = ?').bind(role, id, target),
     auditStmt(c, id, c.p.userId, 'member.role_changed', 'tenant_member', target, { role }),
+    ...(role === 'owner' || role === 'admin' ? [] : [disableLinks(c, target, id)]),
   ])
   return noContent()
 }
@@ -247,6 +216,7 @@ export async function removeMember(c: Ctx) {
   await db(c).batch([
     db(c).prepare('DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = ?').bind(id, target),
     auditStmt(c, id, c.p.userId, 'member.removed', 'tenant_member', target),
+    disableLinks(c, target, id),
   ])
   return noContent()
 }

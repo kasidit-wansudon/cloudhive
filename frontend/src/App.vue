@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import AppSidebar from '@/components/AppSidebar.vue'
 import AppHeader from '@/components/AppHeader.vue'
+import SuspendedNotice from '@/components/SuspendedNotice.vue'
 import ToastList from '@/components/ToastList.vue'
 import { useTenantStore } from '@/stores/tenant'
 
@@ -24,7 +25,7 @@ watch(
 )
 
 const isPublicRoute = computed(() => {
-  const publicRoutes = ['/', '/login', '/register']
+  const publicRoutes = ['/', '/login', '/register', '/invite']
   return publicRoutes.includes(route.path)
 })
 
@@ -42,8 +43,11 @@ const showDashboardLayout = computed(() => {
       <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
         <AppHeader @menu="menuOpen = true" />
         <main class="flex-1 overflow-y-auto bg-gray-50 p-4 sm:p-6">
-          <!-- A new key reloads the page's data for the chosen organization. -->
-          <RouterView v-if="tenantStore.loaded" :key="tenantStore.currentTenantId ?? ''" />
+          <template v-if="tenantStore.loaded">
+            <SuspendedNotice v-if="tenantStore.closed && !route.meta.account" />
+            <!-- A new key reloads the page's data for the chosen organization. -->
+            <RouterView v-else :key="tenantStore.currentTenantId ?? ''" />
+          </template>
         </main>
       </div>
     </div>

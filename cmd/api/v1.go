@@ -69,8 +69,14 @@ func (a *v1API) Handler() http.Handler {
 	mux.HandleFunc("POST /tenants/{id}/members/invite", a.authed(a.inviteMember))
 	mux.HandleFunc("PUT /tenants/{id}/members/{userID}", a.authed(a.updateMemberRole))
 	mux.HandleFunc("DELETE /tenants/{id}/members/{userID}", a.authed(a.removeMember))
+	mux.HandleFunc("GET /tenants/{id}/invitations", a.authed(a.listInvitations))
+	mux.HandleFunc("DELETE /tenants/{id}/invitations/{invitationID}", a.authed(a.withdrawInvitation))
 	mux.HandleFunc("POST /tenants/{id}/suspend", a.authed(a.suspendTenant))
 	mux.HandleFunc("POST /tenants/{id}/activate", a.authed(a.activateTenant))
+
+	// Invitation links. The token travels in the body, so it never shows up in a log of addresses.
+	mux.HandleFunc("POST /invitations/lookup", a.lookupInvitation)
+	mux.HandleFunc("POST /invitations/accept", a.authed(a.acceptInvitation))
 
 	// Billing (scoped to the caller's current tenant)
 	mux.HandleFunc("GET /billing/plans", a.listPlans)
@@ -102,6 +108,7 @@ type principal struct {
 	IsPlatformAdmin bool
 	TenantID        string // current tenant ("" if the user belongs to none)
 	TenantRole      string // role in the current tenant
+	TenantSuspended bool
 	TokenID         string
 	TokenExpiry     time.Time
 }
@@ -141,9 +148,9 @@ func (a *v1API) authed(h authedHandler) http.HandlerFunc {
 			tenantID = h
 		}
 		if tenantID != "" {
-			role, err := a.memberRole(r.Context(), tenantID, p.UserID)
+			role, status, err := a.membership(r.Context(), tenantID, p.UserID)
 			if err == nil {
-				p.TenantID, p.TenantRole = tenantID, role
+				p.TenantID, p.TenantRole, p.TenantSuspended = tenantID, role, status == statusSuspended
 			} else if r.Header.Get("X-Tenant-ID") != "" && !p.IsPlatformAdmin {
 				writeErr(w, http.StatusForbidden, "FORBIDDEN", "not a member of this tenant")
 				return
@@ -153,16 +160,28 @@ func (a *v1API) authed(h authedHandler) http.HandlerFunc {
 	}
 }
 
-// memberRole returns the caller's role in a tenant, or pgx.ErrNoRows.
-func (a *v1API) memberRole(ctx context.Context, tenantID, userID string) (string, error) {
-	if !isUUID(tenantID) {
-		return "", pgx.ErrNoRows
+// membership returns a user's role in a tenant and the tenant's status, or pgx.ErrNoRows.
+func (a *v1API) membership(ctx context.Context, tenantID, userID string) (role, tenantStatus string, err error) {
+	if !isUUID(tenantID) || !isUUID(userID) {
+		return "", "", pgx.ErrNoRows
 	}
-	var role string
-	err := a.db.QueryRow(ctx,
-		`SELECT role FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`, tenantID, userID,
-	).Scan(&role)
+	err = a.db.QueryRow(ctx,
+		`SELECT m.role, t.status FROM current_members m JOIN tenants t ON t.id = m.tenant_id
+		 WHERE m.tenant_id = $1 AND m.user_id = $2`, tenantID, userID,
+	).Scan(&role, &tenantStatus)
+	return role, tenantStatus, err
+}
+
+func (a *v1API) memberRole(ctx context.Context, tenantID, userID string) (string, error) {
+	role, _, err := a.membership(ctx, tenantID, userID)
 	return role, err
+}
+
+// A suspended organization is closed to its members; platform admins still get in.
+const statusSuspended = "suspended"
+
+func writeSuspended(w http.ResponseWriter) {
+	writeErr(w, http.StatusForbidden, "TENANT_SUSPENDED", "this organization is suspended")
 }
 
 // ==================== Token issuing ====================

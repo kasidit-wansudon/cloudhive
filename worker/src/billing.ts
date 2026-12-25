@@ -1,5 +1,5 @@
 import { body, fail, json, now, pageParams, paginated, str, validation } from './lib'
-import { type Ctx, auditStmt, db } from './core'
+import { type Ctx, auditStmt, db, refuseSuspended } from './core'
 
 export interface Plan {
   id: string
@@ -64,8 +64,10 @@ export async function currentSubscription(c: Ctx, tenantId: string) {
   }
 }
 
+/** The caller's current tenant, which must not be suspended. */
 export function requireTenant(c: Ctx): string {
   if (!c.p.tenantId) fail(400, 'NO_TENANT', 'you do not belong to an organization')
+  refuseSuspended(c, c.p.tenantSuspended)
   return c.p.tenantId
 }
 
@@ -168,7 +170,7 @@ export async function getUsage(c: Ctx) {
   monthStart.setUTCHours(0, 0, 0, 0)
   const r = await db(c)
     .prepare(`SELECT t.plan,
-                (SELECT COUNT(*) FROM tenant_members m WHERE m.tenant_id = t.id) AS members,
+                (SELECT COUNT(*) FROM current_members m WHERE m.tenant_id = t.id) AS members,
                 (SELECT COALESCE(SUM(quantity), 0) FROM usage_records u
                   WHERE u.tenant_id = t.id AND u.metric = 'api_calls' AND u.recorded_at >= ?2) AS api_calls
               FROM tenants t WHERE t.id = ?1`)

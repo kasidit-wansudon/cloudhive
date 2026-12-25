@@ -2,6 +2,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useNotification } from '@/composables/useNotification'
+import { afterSignIn } from '@/lib/invitation'
 import type { LoginRequest, RegisterRequest } from '@/types'
 
 export function useAuth() {
@@ -18,8 +19,7 @@ export function useAuth() {
     try {
       await store.login(credentials)
       success('Welcome back!', `Signed in as ${store.user?.email}`)
-      const redirect = (router.currentRoute.value.query.redirect as string) || '/dashboard'
-      await router.push(redirect)
+      await router.push(afterSignIn(router.currentRoute.value.query.redirect))
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       showError('Login failed', apiErr.message || 'Invalid email or password')
@@ -31,7 +31,7 @@ export function useAuth() {
     try {
       await store.register(payload)
       success('Account created!', 'Welcome to CloudHive')
-      await router.push('/dashboard')
+      await router.push(afterSignIn())
     } catch (err: unknown) {
       const apiErr = err as { message?: string }
       showError('Registration failed', apiErr.message || 'Could not create your account')
