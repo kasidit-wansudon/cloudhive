@@ -95,7 +95,7 @@ Other Go settings: `loadConfig` in `cmd/api/main.go`.
 - Suspending an organization only changes its status: its members can still use it.
 - Invitations send no e-mail and addresses are not verified: whoever registers with an invited address gets the membership.
 - A local database made with the `golang-migrate` tool (used before) does not work with `make migrate-up`. Start with a new one.
-- In `ci.yml` the Lint job stays red, and the Docker build after it is skipped, because golangci-lint v1.56 cannot read this Go version. Raise it to v2.16 there; `make lint` already uses that.
+- `ci.yml` still installs Go 1.22 and golangci-lint v1.56, so two of its jobs stay red whatever the code says: Lint cannot read this Go version, and `govulncheck` in Security Scan takes the 1.22 rules for the standard library. The Docker build waits for Lint and is skipped. The fix there: `go-version-file: go.mod` and golangci-lint v2.16. Locally `make lint` and `govulncheck ./...` pass.
 - `make docker-down` also deletes the local database volume.
 
 ## License
