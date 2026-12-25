@@ -103,8 +103,8 @@ const showDashboardLayout = computed(() => {
       </div>
     </div>
 
-    <!-- Public layout (no sidebar) -->
-    <div v-else>
+    <!-- Public layout (no sidebar). A page that needs a session is about to be left when there is none. -->
+    <div v-else-if="authStore.isAuthenticated || !route.meta.requiresAuth">
       <RouterView />
     </div>
 

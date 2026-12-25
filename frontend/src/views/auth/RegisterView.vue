@@ -3,7 +3,7 @@ import { ref, reactive, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import type { ApiError } from '@/types'
-import { slugify } from '@/lib/slug'
+import { madeUpSlug, slugify } from '@/lib/slug'
 import ShowPassword from '@/components/ShowPassword.vue'
 import { UserPlus, Mail, Lock, User, Building2 } from 'lucide-vue-next'
 
@@ -28,8 +28,9 @@ const errors = reactive({
   general: '',
 })
 
+const spareSlug = madeUpSlug() // one per visit: the next organization needs another
 watch(() => form.tenantName, (val) => {
-  form.tenantSlug = val.trim() ? slugify(val) : ''
+  form.tenantSlug = val.trim() ? slugify(val, spareSlug) : ''
 })
 
 function validate(): boolean {

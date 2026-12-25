@@ -311,6 +311,29 @@ test('registering an organization with a long, a Thai and a taken name', async (
   }
 })
 
+test('sign out and register a second organization with a Thai name, without a reload', async () => {
+  await inBrowser(null, async (page) => {
+    const refused = []
+    page.on('response', (r) => r.status() >= 400 && refused.push(`${r.status()} ${r.url()}`))
+    await page.goto('/register')
+    for (const name of ['ร้านกาแฟ', 'ร้านขนมปัง']) {
+      await page.getByLabel('Full name').fill('Jane Doe')
+      await page.getByLabel('Work email').fill(`jane${++n}@example.com`)
+      await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
+      await page.getByLabel('Confirm password').fill(PASSWORD)
+      await page.getByLabel('Organization name').fill(name)
+      await page.getByRole('button', { name: 'Create account' }).click()
+      await sees(page, 'Welcome back, Jane')
+      await page.locator('aside').getByRole('link', { name: 'Billing' }).click()
+      await sees(page, 'Current Plan')
+      await page.getByRole('button', { name: 'Sign out' }).click()
+      await page.waitForURL('**/login')
+      await page.getByRole('link', { name: 'Create one now' }).click()
+    }
+    assert.deepEqual(refused, [], 'nothing is asked for after signing out')
+  })
+})
+
 test('forms name the real problem', async () => {
   const u = await register()
   await inBrowser(null, async (page) => {
