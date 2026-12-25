@@ -83,7 +83,11 @@ async function handleApi(req: Request, env: Env, url: URL): Promise<Response> {
     methodMatched = true
     if (r.method !== req.method) continue
     const params: Record<string, string> = {}
-    r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])))
+    try {
+      r.keys.forEach((k, i) => (params[k] = decodeURIComponent(m[i + 1])))
+    } catch {
+      return json({ code: 'BAD_REQUEST', message: 'invalid address' }, 400)
+    }
     const c = { req, env, url, params } as Ctx
     try {
       if (r.authed) await authenticate(c)

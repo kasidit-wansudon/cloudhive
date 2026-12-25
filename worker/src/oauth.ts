@@ -5,6 +5,7 @@
 import { type JWTPayload, createRemoteJWKSet, jwtVerify } from 'jose'
 import { type Env, b64urlDecode, body, fail, json, now, randomHex, safeEqual, splitName, str, validateTOTP } from './lib'
 import { type Ctx, audit, db, defaultTenant, issueTokens, loadUser } from './core'
+import { mayLink } from './link'
 
 interface Profile {
   id: string
@@ -199,11 +200,11 @@ async function resolveUser(c: Ctx, provider: string, prof: Profile): Promise<str
   const [first, last] = splitName(prof.name || email.split('@')[0])
 
   const existing = await db(c)
-    .prepare('SELECT id, status FROM users WHERE email = ?')
+    .prepare('SELECT id, status, email_verified FROM users WHERE email = ?')
     .bind(email)
-    .first<{ id: string; status: string }>()
+    .first<{ id: string; status: string; email_verified: number }>()
   if (existing) {
-    if (!prof.emailVerified) throw new OAuthFail('email_in_use')
+    if (!mayLink(existing, prof.emailVerified)) throw new OAuthFail('email_in_use')
     const stmts = [link(existing.id)]
     if (existing.status === 'invited') {
       // Accepting an invitation by signing in with the invited address.

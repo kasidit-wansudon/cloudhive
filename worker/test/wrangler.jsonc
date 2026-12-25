@@ -1,0 +1,15 @@
+{
+  // Local config for `npm test`: own throwaway database, no route, no static files, dummy secrets.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "cloudhive-test",
+  "main": "../src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "cloudhive-test", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }
+  ],
+  "vars": {
+    "BILLING_PROVIDER": "local",
+    "JWT_ACCESS_SECRET": "test-access-secret-only-for-local-tests",
+    "JWT_REFRESH_SECRET": "test-refresh-secret-only-for-local-tests"
+  }
+}
