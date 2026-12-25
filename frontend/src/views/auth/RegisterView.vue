@@ -3,7 +3,9 @@ import { ref, reactive, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 import type { ApiError } from '@/types'
-import { UserPlus, Mail, Lock, User, Building2, Eye, EyeOff } from 'lucide-vue-next'
+import { slugify } from '@/lib/slug'
+import ShowPassword from '@/components/ShowPassword.vue'
+import { UserPlus, Mail, Lock, User, Building2 } from 'lucide-vue-next'
 
 const { register, loading } = useAuth()
 
@@ -26,18 +28,8 @@ const errors = reactive({
   general: '',
 })
 
-function slugify(text: string): string {
-  return text
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/[\s_]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-}
-
 watch(() => form.tenantName, (val) => {
-  form.tenantSlug = slugify(val)
+  form.tenantSlug = val.trim() ? slugify(val) : ''
 })
 
 function validate(): boolean {
@@ -65,7 +57,6 @@ function validate(): boolean {
     errors.confirmPassword = 'Passwords do not match'
   }
   if (!form.tenantName.trim()) errors.tenantName = 'Organization name is required'
-  else if (form.tenantSlug.length < 3) errors.tenantName = 'Use at least 3 letters (a-z) or digits'
 
   return !errors.name && !errors.email && !errors.password && !errors.confirmPassword && !errors.tenantName
 }
@@ -81,9 +72,13 @@ async function handleSubmit() {
       tenantSlug: form.tenantSlug,
     })
   } catch (err: unknown) {
-    const { message, details } = err as ApiError
-    if (details?.tenantSlug) errors.tenantName = 'This organization name is already taken'
-    else errors.general = message || 'Registration failed. Please try again.'
+    const { message, details = {} } = err as ApiError
+    const slugProblem = details.tenantSlug?.[0]
+    if (slugProblem) errors.tenantName = slugProblem.includes('taken') ? 'This organization name is already taken' : slugProblem
+    for (const field of ['name', 'email', 'password', 'tenantName'] as const) {
+      if (details[field]) errors[field] = details[field][0]
+    }
+    if (!Object.keys(details).length) errors.general = message || 'Registration failed. Please try again.'
   }
 }
 
@@ -126,7 +121,7 @@ watch(() => form.password, (val) => {
         <p class="mt-2 text-sm text-gray-600">Get started with a free plan. No credit card required.</p>
 
         <form @submit.prevent="handleSubmit" class="mt-8 space-y-4">
-          <div v-if="errors.general" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+          <div v-if="errors.general" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">
             {{ errors.general }}
           </div>
 
@@ -134,7 +129,7 @@ watch(() => form.password, (val) => {
             <label for="name" class="mb-1.5 block text-sm font-medium text-gray-700">Full name</label>
             <div class="relative">
               <User class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input id="name" v-model="form.name" type="text" placeholder="Jane Doe" class="input-field pl-10" :class="{ 'border-red-500': errors.name }" />
+              <input id="name" v-model="form.name" type="text" autocomplete="name" placeholder="Jane Doe" class="input-field pl-10" :class="{ 'border-red-500': errors.name }" />
             </div>
             <p v-if="errors.name" class="mt-1 text-xs text-red-600">{{ errors.name }}</p>
           </div>
@@ -143,7 +138,7 @@ watch(() => form.password, (val) => {
             <label for="reg-email" class="mb-1.5 block text-sm font-medium text-gray-700">Work email</label>
             <div class="relative">
               <Mail class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input id="reg-email" v-model="form.email" type="email" placeholder="jane@company.com" class="input-field pl-10" :class="{ 'border-red-500': errors.email }" />
+              <input id="reg-email" v-model="form.email" type="email" autocomplete="email" placeholder="jane@company.com" class="input-field pl-10" :class="{ 'border-red-500': errors.email }" />
             </div>
             <p v-if="errors.email" class="mt-1 text-xs text-red-600">{{ errors.email }}</p>
           </div>
@@ -152,11 +147,8 @@ watch(() => form.password, (val) => {
             <label for="reg-password" class="mb-1.5 block text-sm font-medium text-gray-700">Password</label>
             <div class="relative">
               <Lock class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input id="reg-password" v-model="form.password" :type="showPassword ? 'text' : 'password'" placeholder="Create a strong password" class="input-field pl-10 pr-10" :class="{ 'border-red-500': errors.password }" />
-              <button type="button" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600" @click="showPassword = !showPassword">
-                <EyeOff v-if="showPassword" class="h-4 w-4" />
-                <Eye v-else class="h-4 w-4" />
-              </button>
+              <input id="reg-password" v-model="form.password" :type="showPassword ? 'text' : 'password'" autocomplete="new-password" placeholder="Create a strong password" class="input-field pl-10 pr-10" :class="{ 'border-red-500': errors.password }" />
+              <ShowPassword v-model="showPassword" />
             </div>
             <div v-if="form.password" class="mt-2 flex gap-1">
               <div v-for="i in 5" :key="i" class="h-1.5 flex-1 rounded-full" :class="i <= passwordStrength ? (passwordStrength <= 2 ? 'bg-red-400' : passwordStrength <= 3 ? 'bg-yellow-400' : 'bg-green-400') : 'bg-gray-200'" />
@@ -168,11 +160,8 @@ watch(() => form.password, (val) => {
             <label for="confirm-password" class="mb-1.5 block text-sm font-medium text-gray-700">Confirm password</label>
             <div class="relative">
               <Lock class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input id="confirm-password" v-model="form.confirmPassword" :type="showConfirmPassword ? 'text' : 'password'" placeholder="Confirm your password" class="input-field pl-10 pr-10" :class="{ 'border-red-500': errors.confirmPassword }" />
-              <button type="button" class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600" @click="showConfirmPassword = !showConfirmPassword">
-                <EyeOff v-if="showConfirmPassword" class="h-4 w-4" />
-                <Eye v-else class="h-4 w-4" />
-              </button>
+              <input id="confirm-password" v-model="form.confirmPassword" :type="showConfirmPassword ? 'text' : 'password'" autocomplete="new-password" placeholder="Confirm your password" class="input-field pl-10 pr-10" :class="{ 'border-red-500': errors.confirmPassword }" />
+              <ShowPassword v-model="showConfirmPassword" />
             </div>
             <p v-if="errors.confirmPassword" class="mt-1 text-xs text-red-600">{{ errors.confirmPassword }}</p>
           </div>
@@ -181,7 +170,7 @@ watch(() => form.password, (val) => {
             <label for="tenant-name" class="mb-1.5 block text-sm font-medium text-gray-700">Organization name</label>
             <div class="relative">
               <Building2 class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input id="tenant-name" v-model="form.tenantName" type="text" placeholder="Acme Inc" class="input-field pl-10" :class="{ 'border-red-500': errors.tenantName }" />
+              <input id="tenant-name" v-model="form.tenantName" type="text" autocomplete="organization" placeholder="Acme Inc" class="input-field pl-10" :class="{ 'border-red-500': errors.tenantName }" />
             </div>
             <p v-if="form.tenantSlug" class="mt-1 text-xs text-gray-500">Workspace ID: {{ form.tenantSlug }}</p>
             <p v-if="errors.tenantName" class="mt-1 text-xs text-red-600">{{ errors.tenantName }}</p>
